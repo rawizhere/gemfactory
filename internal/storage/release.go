@@ -86,6 +86,8 @@ func (r *ReleaseRepository) GetTotalCount(ctx context.Context) (int, error) {
 func (r *ReleaseRepository) Create(ctx context.Context, release *model.Release) error {
 	_, err := r.db.NewInsert().
 		Model(release).
+		// Hidden (is_active=false) rows are not loaded for matching; keep them hidden instead of failing.
+		On("CONFLICT (artist_id, date, source_url) DO NOTHING").
 		Exec(ctx)
 	if err != nil {
 		return fmt.Errorf("failed to create release: %w", err)
