@@ -50,6 +50,15 @@ const SECTIONS = [
     ],
     extra: 'grok',
   },
+  {
+    id: 'widgets',
+    title: 'Widgets',
+    fields: [
+      FIELD('WIDGET_CLIP_ENABLED', 'Clip Editor Widget', 'bool', { hint: 'Interactive HTML widget for video clipping in private chats' }),
+      FIELD('WIDGET_PROGRESS_ENABLED', 'Download Progress Widget', 'bool', { hint: 'Live HTML widget for download & encoding progress in private chats' }),
+      FIELD('WIDGET_RELEASES_ENABLED', 'Releases Widget', 'bool', { hint: 'Interactive HTML widget for releases & calendar in private chats' }),
+    ],
+  },
   { id: 'translation', title: 'Translation', extra: 'translation' },
   { id: 'advanced', title: 'Advanced', extra: 'advanced' },
   { id: 'system', title: 'System Info', extra: 'system' },

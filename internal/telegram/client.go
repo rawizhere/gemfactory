@@ -452,6 +452,18 @@ func (c *Client) DeleteMessage(ctx context.Context, chatID int64, messageID int)
 	})
 }
 
+func (c *Client) SendWidget(ctx context.Context, params *telego.SendWidgetParams) (*telego.Message, error) {
+	return c.bot.SendWidget(ctx, params)
+}
+
+func (c *Client) EditMessageWidgetData(ctx context.Context, params *telego.EditMessageWidgetDataParams) error {
+	return c.bot.EditMessageWidgetData(ctx, params)
+}
+
+func (c *Client) AnswerWidgetQuery(ctx context.Context, params *telego.AnswerWidgetQueryParams) error {
+	return c.bot.AnswerWidgetQuery(ctx, params)
+}
+
 func (c *Client) SetBotCommands(ctx context.Context, commands []telego.BotCommand) error {
 	err := c.bot.SetMyCommands(ctx, &telego.SetMyCommandsParams{Commands: commands})
 	if err != nil {

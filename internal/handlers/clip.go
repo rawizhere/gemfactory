@@ -2,24 +2,48 @@ package handlers
 
 import (
 	"context"
+	_ "embed"
+	"encoding/json"
 	"fmt"
 	"html"
 	"strings"
 	"sync"
+	"unicode/utf8"
 
 	"log/slog"
 
 	"github.com/mymmrac/telego"
+	"github.com/mymmrac/telego/telegoutil"
 
 	"gemfactory/internal/downloader"
 	"gemfactory/internal/settings"
 	"gemfactory/internal/telegram"
 )
 
+//go:embed widgets/progress.html
+var progressWidgetHTML string
+
+//go:embed widgets/clip.html
+var clipWidgetHTML string
+
+const (
+	maxWidgetDataBytes  = 1024
+	maxWidgetQueryBytes = 64
+	maxPendingWidgets   = 500
+)
+
+type pendingClipWidget struct {
+	url          string
+	replyToMsgID int
+}
+
 type ClipHandlers struct {
 	*BaseHandler
 	downloads *downloader.Service
 	user      *UserHandlers
+
+	clipMu      sync.Mutex
+	clipWidgets map[[2]int64]pendingClipWidget
 }
 
 func NewClipHandlers(base *BaseHandler, downloads *downloader.Service, user *UserHandlers) *ClipHandlers {
@@ -43,10 +67,13 @@ func (h *ClipHandlers) MP3(ctx context.Context, message *telego.Message) {
 }
 
 func (h *ClipHandlers) DirectLink(ctx context.Context, message *telego.Message, rawURL string) {
-	if message.Chat.Type != "private" {
+	if message.Chat.Type != telego.ChatTypePrivate {
 		return
 	}
 	chatID := message.Chat.ID
+	if h.boolSetting(ctx, settings.WidgetClipEnabled) && h.sendClipWidget(ctx, chatID, rawURL, message.MessageID) {
+		return
+	}
 	if downloader.IsDirectDownloadURL(rawURL) {
 		hq, noDesc := downloader.ParseDirectFlags(message.Text)
 		req := downloader.ClipRequest{
@@ -55,20 +82,14 @@ func (h *ClipHandlers) DirectLink(ctx context.Context, message *telego.Message, 
 			HQ:     hq,
 			NoDesc: noDesc,
 		}
-		statusID := h.sendStatus(ctx, chatID, initialStatusCard(req), message.MessageID)
 		parsed := &downloader.ParsedCommand{URL: rawURL, Shorts: true, HQ: hq, NoDesc: noDesc}
-		cbs := h.newCallbacks(chatID, statusID, parsed, req, message.MessageID)
-		if _, err := h.downloads.SubmitWithCallbacks(ctx, req, cbs); err != nil {
-			_ = h.TG.EditMessageText(context.Background(), chatID, statusID, "Error: "+html.EscapeString(err.Error()))
-		}
+		h.submitClipJob(ctx, message.Chat.Type, chatID, parsed, req, message.MessageID)
 		return
 	}
 
-	if message.Chat.Type == "private" {
-		hint := fmt.Sprintf("To cut a clip, specify a time interval:\n<code>/clip %s 0:10 0:30</code>\n\nOr extract audio:\n<code>/mp3 %s 0:10 0:30</code>",
-			html.EscapeString(rawURL), html.EscapeString(rawURL))
-		_ = h.TG.SendMessage(ctx, chatID, hint)
-	}
+	hint := fmt.Sprintf("To cut a clip, specify a time interval:\n<code>/clip %s 0:10 0:30</code>\n\nOr extract audio:\n<code>/mp3 %s 0:10 0:30</code>",
+		html.EscapeString(rawURL), html.EscapeString(rawURL))
+	_ = h.TG.SendMessage(ctx, chatID, hint)
 }
 
 func (h *ClipHandlers) Help(ctx context.Context, message *telego.Message) {
@@ -183,23 +204,59 @@ func (h *ClipHandlers) submitParsed(ctx context.Context, message *telego.Message
 		}
 		req.SubsNoLLM = subs && parsed.NoLLM
 
-		statusText := initialStatusCard(req)
-		statusID := h.sendStatus(ctx, chatID, statusText, message.MessageID)
-		cbs := h.newCallbacks(chatID, statusID, parsed, req, message.MessageID)
-
-		if _, err := h.downloads.SubmitWithCallbacks(ctx, req, cbs); err != nil {
-			_ = h.TG.EditMessageText(context.Background(), chatID, statusID, "Error: "+html.EscapeString(err.Error()))
-		}
+		h.submitClipJob(ctx, message.Chat.Type, chatID, parsed, req, message.MessageID)
 	}
 }
 
-func (h *ClipHandlers) sendStatus(ctx context.Context, chatID int64, text string, replyToMsgID ...int) int {
-	msg, err := h.TG.SendMessageRaw(ctx, chatID, text, replyToMsgID...)
+func (h *ClipHandlers) submitClipJob(ctx context.Context, chatType string, chatID int64, parsed *downloader.ParsedCommand, req downloader.ClipRequest, replyToMsgID int) {
+	statusID, isWidget := h.sendStatus(ctx, chatType, chatID, req, replyToMsgID)
+	cbs := h.newCallbacks(chatID, statusID, isWidget, parsed, req, replyToMsgID)
+	if _, err := h.downloads.SubmitWithCallbacks(ctx, req, cbs); err != nil && statusID > 0 {
+		h.showStatusError(chatID, statusID, isWidget, "Error: "+err.Error())
+	}
+}
+
+func (h *ClipHandlers) showStatusError(chatID int64, statusID int, isWidget bool, msg string) {
+	if statusID < 0 {
+		return
+	}
+	if isWidget {
+		_ = h.TG.EditMessageWidgetData(context.Background(), &telego.EditMessageWidgetDataParams{
+			ChatID:    telegoutil.ID(chatID),
+			MessageID: statusID,
+			ChatData:  encodeProgressData("Error", 0, msg),
+		})
+		return
+	}
+	_ = h.TG.EditMessageText(context.Background(), chatID, statusID, html.EscapeString(msg))
+}
+
+func (h *ClipHandlers) sendStatus(ctx context.Context, chatType string, chatID int64, req downloader.ClipRequest, replyToMsgID int) (int, bool) {
+	if chatType == telego.ChatTypePrivate && h.boolSetting(ctx, settings.WidgetProgressEnabled) {
+		params := &telego.SendWidgetParams{
+			ChatID:   telegoutil.ID(chatID),
+			HTML:     progressWidgetHTML,
+			ChatData: progressChatData(initialTaskState(req)),
+		}
+		if replyToMsgID > 0 {
+			params.ReplyParameters = &telego.ReplyParameters{
+				MessageID:                replyToMsgID,
+				AllowSendingWithoutReply: true,
+			}
+		}
+		if msg, err := h.TG.SendWidget(ctx, params); err == nil && msg != nil {
+			return msg.MessageID, true
+		} else if err != nil {
+			h.Logger.Warn("failed to send progress widget, falling back to text", slog.Any("error", err))
+		}
+	}
+
+	msg, err := h.TG.SendMessageRaw(ctx, chatID, initialStatusCard(req), replyToMsgID)
 	if err != nil {
 		h.Logger.Warn("failed to send status message", slog.Any("error", err))
-		return -1
+		return -1, false
 	}
-	return msg.MessageID
+	return msg.MessageID, false
 }
 
 type clipTaskState struct {
@@ -220,8 +277,8 @@ type clipTaskState struct {
 	lastRender    string
 }
 
-func (h *ClipHandlers) newCallbacks(chatID int64, statusID int, parsed *downloader.ParsedCommand, req downloader.ClipRequest, replyToMsgID int) *downloader.ClipCallbacks {
-	state := clipTaskState{
+func initialTaskState(req downloader.ClipRequest) clipTaskState {
+	return clipTaskState{
 		interval:   formatInterval(req),
 		mode:       formatMode(req),
 		url:        req.URL,
@@ -229,22 +286,45 @@ func (h *ClipHandlers) newCallbacks(chatID int64, statusID int, parsed *download
 		audioOnly:  req.AudioOnly,
 		gif:        req.GIF,
 		statusLine: "Initializing...",
-		lastRender: initialStatusCard(req),
+	}
+}
+
+func (h *ClipHandlers) newCallbacks(chatID int64, statusID int, isWidget bool, parsed *downloader.ParsedCommand, req downloader.ClipRequest, replyToMsgID int) *downloader.ClipCallbacks {
+	state := initialTaskState(req)
+	if isWidget {
+		state.lastRender = progressChatData(state)
+	} else {
+		state.lastRender = initialStatusCard(req)
 	}
 	// Callbacks fire from the job worker and, on resubmit, from the submitting goroutine; mu guards state.
 	var mu sync.Mutex
 
-	// edit re-renders the status card; callers hold mu.
+	// edit re-renders the status card or widget data; callers hold mu.
 	edit := func() {
 		if statusID < 0 {
 			return
 		}
-		text := renderStatusCard(state)
-		if text == state.lastRender {
+		var next string
+		if isWidget {
+			next = progressChatData(state)
+		} else {
+			next = renderStatusCard(state)
+		}
+		if next == state.lastRender {
 			return
 		}
-		state.lastRender = text
-		if err := h.TG.EditMessageText(context.Background(), chatID, statusID, text); err != nil {
+		state.lastRender = next
+		if isWidget {
+			if err := h.TG.EditMessageWidgetData(context.Background(), &telego.EditMessageWidgetDataParams{
+				ChatID:    telegoutil.ID(chatID),
+				MessageID: statusID,
+				ChatData:  next,
+			}); err != nil {
+				h.Logger.Warn("failed to update progress widget", slog.Any("error", err))
+			}
+			return
+		}
+		if err := h.TG.EditMessageText(context.Background(), chatID, statusID, next); err != nil {
 			h.Logger.Warn("failed to update status card", slog.Any("error", err))
 		}
 	}
@@ -380,6 +460,14 @@ func (h *ClipHandlers) newCallbacks(chatID int64, statusID int, parsed *download
 		},
 		OnError: func(errMsg string) {
 			if statusID < 0 {
+				return
+			}
+			if isWidget {
+				_ = h.TG.EditMessageWidgetData(context.Background(), &telego.EditMessageWidgetDataParams{
+					ChatID:    telegoutil.ID(chatID),
+					MessageID: statusID,
+					ChatData:  encodeProgressData("Error", 0, errMsg),
+				})
 				return
 			}
 			_ = h.TG.EditMessageText(context.Background(), chatID, statusID, errMsg)
@@ -538,5 +626,296 @@ func formatInterval(req downloader.ClipRequest) string {
 }
 
 func (h *ClipHandlers) shouldDeleteStatus(ctx context.Context) bool {
-	return h.Services.Settings.Bool(ctx, settings.ClipDeleteStatus)
+	return h.boolSetting(ctx, settings.ClipDeleteStatus)
+}
+
+func (h *ClipHandlers) boolSetting(ctx context.Context, key settings.Key) bool {
+	return h.Services != nil && h.Services.Settings != nil && h.Services.Settings.Bool(ctx, key)
+}
+
+func (h *ClipHandlers) sendClipWidget(ctx context.Context, chatID int64, rawURL string, replyToMsgID int) bool {
+	params := &telego.SendWidgetParams{
+		ChatID:       telegoutil.ID(chatID),
+		HTML:         clipWidgetHTML,
+		ChatData:     encodeClipWidgetData(rawURL, false),
+		AllowQueries: true,
+	}
+	if replyToMsgID > 0 {
+		params.ReplyParameters = &telego.ReplyParameters{
+			MessageID:                replyToMsgID,
+			AllowSendingWithoutReply: true,
+		}
+	}
+	msg, err := h.TG.SendWidget(ctx, params)
+	if err != nil || msg == nil {
+		if err != nil {
+			h.Logger.Warn("failed to send clip widget, falling back", slog.Any("error", err))
+		}
+		return false
+	}
+
+	h.clipMu.Lock()
+	if h.clipWidgets == nil {
+		h.clipWidgets = make(map[[2]int64]pendingClipWidget)
+	}
+	// ponytail: cap map at 500 entries by evicting one arbitrary key instead of adding an LRU.
+	if len(h.clipWidgets) >= maxPendingWidgets {
+		for k := range h.clipWidgets {
+			delete(h.clipWidgets, k)
+			break
+		}
+	}
+	h.clipWidgets[[2]int64{chatID, int64(msg.MessageID)}] = pendingClipWidget{
+		url:          rawURL,
+		replyToMsgID: replyToMsgID,
+	}
+	h.clipMu.Unlock()
+	return true
+}
+
+// HandleWidgetQuery processes interactive clip builder submissions from private chat widgets.
+func (h *ClipHandlers) HandleWidgetQuery(ctx context.Context, q *telego.WidgetQuery) {
+	if q == nil {
+		return
+	}
+	answer := func(text string) {
+		if h.TG == nil {
+			return
+		}
+		if len(text) > maxWidgetDataBytes {
+			text = truncateUTF8(text, maxWidgetDataBytes)
+		}
+		if err := h.TG.AnswerWidgetQuery(ctx, &telego.AnswerWidgetQueryParams{
+			WidgetQueryID: q.ID,
+			Data:          text,
+		}); err != nil {
+			h.Logger.Warn("failed to answer widget query", slog.Any("error", err))
+		}
+	}
+
+	if q.Chat == nil || q.Chat.Type != telego.ChatTypePrivate || q.MessageID == 0 {
+		answer("unsupported")
+		return
+	}
+
+	key := [2]int64{q.Chat.ID, int64(q.MessageID)}
+	h.clipMu.Lock()
+	pending, ok := h.clipWidgets[key]
+	h.clipMu.Unlock()
+	if !ok {
+		answer("Session expired, resend link")
+		return
+	}
+
+	spec, err := parseClipWidgetData(q.Data)
+	if err != nil {
+		answer(err.Error())
+		return
+	}
+
+	shorts := downloader.IsDirectDownloadURL(pending.url)
+	if !shorts && spec.start == "" && !spec.audioOnly {
+		answer("Enter start and end times")
+		return
+	}
+
+	h.clipMu.Lock()
+	delete(h.clipWidgets, key)
+	h.clipMu.Unlock()
+
+	answer("ok")
+
+	_ = h.TG.EditMessageWidgetData(ctx, &telego.EditMessageWidgetDataParams{
+		ChatID:    telegoutil.ID(q.Chat.ID),
+		MessageID: q.MessageID,
+		ChatData:  encodeClipWidgetData(pending.url, true),
+	})
+
+	subs := spec.subsLang != "" && !spec.audioOnly
+	parsed := &downloader.ParsedCommand{
+		URL:       pending.url,
+		Intervals: spec.intervals,
+		SubsLang:  spec.subsLang,
+		HQ:        spec.hq,
+		GIF:       spec.gif,
+		Shorts:    shorts,
+		AudioOnly: spec.audioOnly,
+	}
+	msg := &telego.Message{
+		MessageID: pending.replyToMsgID,
+		Chat:      *q.Chat,
+	}
+	h.submitParsed(ctx, msg, parsed, spec.gif, subs, spec.audioOnly)
+}
+
+type clipWidgetSpec struct {
+	gif       bool
+	audioOnly bool
+	hq        bool
+	subsLang  string
+	start     string
+	end       string
+	intervals []downloader.TimeInterval
+}
+
+func parseClipWidgetData(data string) (clipWidgetSpec, error) {
+	if len(data) == 0 || len(data) > maxWidgetQueryBytes {
+		return clipWidgetSpec{}, fmt.Errorf("invalid payload length")
+	}
+	parts := strings.Split(data, "|")
+	if len(parts) != 5 {
+		return clipWidgetSpec{}, fmt.Errorf("invalid payload format")
+	}
+
+	var spec clipWidgetSpec
+	switch parts[0] {
+	case "c":
+	case "g":
+		spec.gif = true
+	case "a":
+		spec.audioOnly = true
+	default:
+		return clipWidgetSpec{}, fmt.Errorf("invalid mode")
+	}
+
+	switch parts[1] {
+	case "0":
+	case "1":
+		spec.hq = true
+	default:
+		return clipWidgetSpec{}, fmt.Errorf("invalid hq flag")
+	}
+
+	subs := strings.TrimSpace(parts[2])
+	if subs != "" && subs != "none" {
+		if !downloader.IsValidLangTag(subs) {
+			return clipWidgetSpec{}, fmt.Errorf("invalid subtitle language")
+		}
+		spec.subsLang = subs
+	}
+
+	start := strings.TrimSpace(parts[3])
+	end := strings.TrimSpace(parts[4])
+	switch {
+	case start == "" && end == "":
+		spec.intervals = []downloader.TimeInterval{{Start: "", End: ""}}
+	case start == "" || end == "":
+		return clipWidgetSpec{}, fmt.Errorf("provide both start and end")
+	default:
+		startMs, err := downloader.ParseTimecode(start)
+		if err != nil {
+			return clipWidgetSpec{}, fmt.Errorf("invalid start time")
+		}
+		endMs, err := downloader.ParseTimecode(end)
+		if err != nil {
+			return clipWidgetSpec{}, fmt.Errorf("invalid end time")
+		}
+		if endMs <= startMs {
+			return clipWidgetSpec{}, fmt.Errorf("end must be after start")
+		}
+		spec.start = start
+		spec.end = end
+		spec.intervals = []downloader.TimeInterval{{Start: start, End: end}}
+	}
+
+	return spec, nil
+}
+
+func progressChatData(state clipTaskState) string {
+	if state.done {
+		detail := state.title
+		if detail == "" {
+			detail = state.interval
+		}
+		return encodeProgressData("Done", 100, detail)
+	}
+
+	stage := "Preparing"
+	switch state.stage {
+	case downloader.StageQueued:
+		stage = "Queued"
+	case downloader.StageMetadata:
+		stage = "Metadata"
+	case downloader.StageSubtitles:
+		stage = "Subtitles"
+	case downloader.StageTranslate:
+		stage = "Translating"
+	case downloader.StageDownload:
+		stage = "Downloading"
+	case downloader.StageReencode:
+		stage = "Re-encoding"
+		if state.audioOnly {
+			stage = "Converting"
+		}
+	case downloader.StageUpload:
+		stage = "Uploading"
+	}
+
+	detail := plainWidgetDetail(state)
+	return encodeProgressData(stage, state.percent, detail)
+}
+
+var widgetHTMLStripper = strings.NewReplacer("<b>", "", "</b>", "", "<code>", "", "</code>", "")
+
+func plainWidgetDetail(state clipTaskState) string {
+	if state.stage == downloader.StageMetadata && state.title != "" {
+		return state.title
+	}
+	s := widgetHTMLStripper.Replace(state.statusLine)
+	for _, prefix := range []string{"Download: ", "Upload: ", "Re-encoding: ", "Converting: ", "Translating: "} {
+		s = strings.TrimPrefix(s, prefix)
+	}
+	if s == "" {
+		return state.mode
+	}
+	return s
+}
+
+func encodeProgressData(stage string, percent int, detail string) string {
+	percent = min(max(percent, 0), 100)
+	payload := struct {
+		S string `json:"s"`
+		P int    `json:"p"`
+		D string `json:"d,omitempty"`
+	}{S: stage, P: percent, D: detail}
+	b, _ := json.Marshal(payload)
+	if len(b) <= maxWidgetDataBytes {
+		return string(b)
+	}
+	for limit := len(detail); limit > 0 && len(b) > maxWidgetDataBytes; {
+		limit = max(limit-64, 0)
+		payload.D = truncateUTF8(detail, limit)
+		b, _ = json.Marshal(payload)
+	}
+	return string(b)
+}
+
+func encodeClipWidgetData(rawURL string, queued bool) string {
+	payload := struct {
+		U string `json:"u"`
+		Q int    `json:"q,omitempty"`
+	}{U: truncateUTF8(rawURL, 120)}
+	if queued {
+		payload.Q = 1
+	}
+	b, _ := json.Marshal(payload)
+	return string(b)
+}
+
+func truncateUTF8(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	if maxBytes <= 3 {
+		for len(s) > maxBytes {
+			_, size := utf8.DecodeLastRuneInString(s)
+			s = s[:len(s)-size]
+		}
+		return s
+	}
+	s = s[:maxBytes-3]
+	for !utf8.ValidString(s) && len(s) > 0 {
+		s = s[:len(s)-1]
+	}
+	return s + "..."
 }

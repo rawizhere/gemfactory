@@ -114,6 +114,11 @@ func (r *Router) RegisterRoutes(bh *th.BotHandler) {
 	for _, route := range callbackRoutes {
 		bh.HandleCallbackQuery(route.handler, route.predicate)
 	}
+
+	bh.HandleWidgetQuery(func(ctx *th.Context, q telego.WidgetQuery) error {
+		r.handlers.Clip.HandleWidgetQuery(ctx, &q)
+		return nil
+	})
 }
 
 // rememberAdmin stores the admin chat id from private admin messages, then continues the chain.
