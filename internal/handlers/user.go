@@ -10,6 +10,7 @@ import (
 	"html/template"
 	"log/slog"
 	"strings"
+	"time"
 
 	"github.com/mymmrac/telego"
 	"github.com/mymmrac/telego/telegoutil"
@@ -116,6 +117,27 @@ func (h *UserHandlers) Month(ctx context.Context, message *telego.Message) {
 		return
 	}
 	_ = h.TG.SendMessageWithMarkup(ctx, message.Chat.ID, response, h.Keyboard.GetMainKeyboard())
+}
+
+func (h *UserHandlers) HandleMonthCallback(ctx context.Context, callback *telego.CallbackQuery) error {
+	if callback != nil && callback.Message != nil {
+		chat := callback.Message.GetChat()
+		if chat.Type == telego.ChatTypePrivate && h.Services != nil && h.Services.Settings != nil && h.Services.Settings.Bool(ctx, settings.WidgetReleasesEnabled) {
+			month := strings.TrimPrefix(callback.Data, "month_")
+			monthWithYear := fmt.Sprintf("%s-%d", month, time.Now().Year())
+			releases, err := h.Services.Release.GetReleasesForMonth(ctx, monthWithYear, false, false)
+			if err != nil {
+				return fmt.Errorf("failed to get releases for month %s: %w", monthWithYear, err)
+			}
+			if releases != "" {
+				if h.sendReleasesWidget(ctx, &telego.Message{Chat: chat}, parseReleasesWidgetData(releases), h.Keyboard.GetMainKeyboard()) {
+					return nil
+				}
+				return h.TG.SendMessageWithMarkup(ctx, chat.ID, releases, h.Keyboard.GetMainKeyboard())
+			}
+		}
+	}
+	return h.Keyboard.HandleMonthCallback(ctx, callback)
 }
 
 func (h *UserHandlers) Artists(ctx context.Context, message *telego.Message) {

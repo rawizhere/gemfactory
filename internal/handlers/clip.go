@@ -154,6 +154,11 @@ func (h *ClipHandlers) handleClipCommand(ctx context.Context, message *telego.Me
 	chatID := message.Chat.ID
 
 	args := strings.Fields(message.Text)[1:]
+	if len(args) == 1 && h.boolSetting(ctx, settings.WidgetClipEnabled) {
+		if u := downloader.ExtractFirstURL(args[0]); u != "" && h.sendClipWidget(ctx, chatID, u, message.MessageID) {
+			return
+		}
+	}
 	parsed, err := downloader.ParseClipArgs(args)
 	if err != nil {
 		_ = h.TG.SendMessage(ctx, chatID, "Error: "+html.EscapeString(err.Error()))
