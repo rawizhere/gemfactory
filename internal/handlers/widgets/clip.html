@@ -1,0 +1,94 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{font:13px/1.35 -apple-system,system-ui,sans-serif;background:var(--tg-theme-bg-color,#1c1c1e);color:var(--tg-theme-text-color,#fff);padding:10px 12px;display:flex;flex-direction:column;gap:8px}
+.u{font-size:12px;color:var(--tg-theme-hint-color,#8e8e93);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.seg{display:grid;grid-template-columns:repeat(3,1fr);gap:4px;background:var(--tg-theme-secondary-bg-color,#2c2c2e);padding:3px;border-radius:8px}
+.seg button{border:0;background:transparent;color:var(--tg-theme-hint-color,#8e8e93);padding:5px 0;border-radius:6px;font:600 12px inherit;cursor:pointer}
+.seg button.on{background:var(--tg-theme-button-color,#3390ec);color:var(--tg-theme-button-text-color,#fff)}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:6px}
+label.fld{display:flex;flex-direction:column;gap:3px;font-size:11px;color:var(--tg-theme-hint-color,#8e8e93)}
+input[type=text],select{width:100%;padding:6px 8px;border:0;border-radius:7px;background:var(--tg-theme-secondary-bg-color,#2c2c2e);color:var(--tg-theme-text-color,#fff);font:13px inherit;outline:none}
+.opts{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.chk{display:flex;align-items:center;gap:5px;font-size:12px;cursor:pointer;user-select:none}
+.sub{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--tg-theme-hint-color,#8e8e93)}
+.sub select{width:auto;padding:4px 6px;font-size:12px}
+.go{width:100%;border:0;border-radius:8px;padding:8px 12px;background:var(--tg-theme-button-color,#3390ec);color:var(--tg-theme-button-text-color,#fff);font:600 13px inherit;cursor:pointer}
+.go:disabled{opacity:.6;cursor:default}
+.err{font-size:11px;color:#ef5350;min-height:14px}
+</style>
+</head>
+<body>
+<div id="u" class="u"></div>
+<div class="seg" id="modes">
+  <button type="button" data-m="c" class="on">Clip</button>
+  <button type="button" data-m="g">GIF</button>
+  <button type="button" data-m="a">MP3</button>
+</div>
+<div class="grid">
+  <label class="fld">Start<input id="st" type="text" maxlength="12" placeholder="00:10" inputmode="numeric"></label>
+  <label class="fld">End<input id="en" type="text" maxlength="12" placeholder="00:35" inputmode="numeric"></label>
+</div>
+<div class="opts">
+  <label class="chk"><input id="hq" type="checkbox">HQ</label>
+  <label class="sub">Subs<select id="sb">
+    <option value="">none</option>
+    <option value="en">en</option>
+    <option value="ru">ru</option>
+    <option value="ko">ko</option>
+  </select></label>
+</div>
+<button id="go" class="go" type="button">Download</button>
+<div id="err" class="err"></div>
+<script>
+(function(){
+  var W=window.TelegramWidget||{},mode='c';
+  var uEl=document.getElementById('u'),stEl=document.getElementById('st'),enEl=document.getElementById('en'),
+      hqEl=document.getElementById('hq'),sbEl=document.getElementById('sb'),
+      goEl=document.getElementById('go'),errEl=document.getElementById('err'),
+      btns=document.querySelectorAll('#modes button');
+  function apply(raw){
+    var x={};
+    try{x=typeof raw==='string'?JSON.parse(raw||'{}'):(raw||{})}catch(e){return}
+    if(x.u)uEl.textContent=x.u;
+    if(x.q){goEl.disabled=true;goEl.textContent='Queued...';}
+  }
+  apply(W.chatData);
+  if(W.onEvent)W.onEvent('chatDataChanged',function(v){
+    apply(typeof v==='string'?v:(v&&v.chatData)||W.chatData);
+  });
+  btns.forEach(function(b){
+    b.onclick=function(){
+      mode=b.dataset.m;
+      btns.forEach(function(x){x.className=x===b?'on':'';});
+    };
+  });
+  function clean(s){return (s||'').replace(/\|/g,'').trim().slice(0,18);}
+  goEl.onclick=function(){
+    var s=clean(stEl.value),e=clean(enEl.value);
+    var p=[mode,hqEl.checked?'1':'0',sbEl.value,s,e].join('|');
+    if(p.length>64){errEl.textContent='Timecodes too long';return;}
+    errEl.textContent='';
+    goEl.disabled=true;
+    goEl.textContent='Queued...';
+    if(W.request){
+      Promise.resolve(W.request(p)).then(function(res){
+        if(res&&res!=='ok'&&res!=='queued'){
+          errEl.textContent=res;
+          goEl.disabled=false;
+          goEl.textContent='Download';
+        }
+      },function(err){
+        errEl.textContent=(err&&err.message)||'Request failed';
+        goEl.disabled=false;
+        goEl.textContent='Download';
+      });
+    }
+  };
+})();
+</script>
+</body>
+</html>

@@ -87,6 +87,9 @@ var (
 	GrokRetellPrompt         = Key{Name: "GROK_RETELL_PROMPT", Def: defaultGrokRetellPrompt}
 	GrokOpinionPrompt        = Key{Name: "GROK_OPINION_PROMPT", Def: defaultGrokOpinionPrompt}
 	ScraperUserAgents        = Key{Name: "SCRAPER_USER_AGENTS", Def: strings.Join(config.DefaultScraperUserAgents, "\n"), Validate: validateUserAgents}
+	WidgetClipEnabled        = boolKey("WIDGET_CLIP_ENABLED", false)
+	WidgetProgressEnabled    = boolKey("WIDGET_PROGRESS_ENABLED", false)
+	WidgetReleasesEnabled    = boolKey("WIDGET_RELEASES_ENABLED", false)
 )
 
 // Keys read through the Provider but not edited in the settings panel.
@@ -103,6 +106,7 @@ var Editable = []Key{
 	TranslationTimeout, SubsYouTubeOnly, SubsSourcePrefRU, TranslationPrompt, GeminiAPIKey, GeminiModel,
 	GrokEnabled, GrokRateLimit, GrokMaxChars, GrokPrompt, GrokRetellPrompt, GrokOpinionPrompt,
 	ScraperUserAgents,
+	WidgetClipEnabled, WidgetProgressEnabled, WidgetReleasesEnabled,
 }
 
 // Lookup returns the editable key with the given name.
