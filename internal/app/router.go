@@ -102,7 +102,7 @@ func (r *Router) RegisterRoutes(bh *th.BotHandler) {
 		handler   th.CallbackQueryHandler
 	}{
 		{th.CallbackDataPrefix("month_"), func(ctx *th.Context, q telego.CallbackQuery) error {
-			return kb.HandleMonthCallback(ctx, &q)
+			return r.handlers.User.HandleMonthCallback(ctx, &q)
 		}},
 		{th.CallbackDataEqual("show_all_months"), func(ctx *th.Context, q telego.CallbackQuery) error {
 			return kb.HandleAllMonthsCallback(ctx, &q)
