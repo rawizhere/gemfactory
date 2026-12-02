@@ -10,6 +10,7 @@ COPY . .
 RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -trimpath -o gemfactory ./cmd/bot
 
 FROM alpine:3.24
+ARG CACHEBUST=1
 RUN apk upgrade --no-cache && apk add --no-cache \
     ca-certificates \
     tzdata \
@@ -41,7 +42,6 @@ RUN mkdir -p /etc/yt-dlp/plugins \
 
 # yt-dlp standalone musl binary (nightly, unpinned) in an app-owned dir: the daily
 # --update-to nightly writes temp files next to the binary, so /usr/local/bin would fail.
-ARG CACHEBUST=1
 RUN case "$(uname -m)" in aarch64) asset=yt-dlp_musllinux_aarch64 ;; *) asset=yt-dlp_musllinux ;; esac \
     && mkdir -p /app/bin \
     && curl -fsSL -o /app/bin/yt-dlp "https://github.com/yt-dlp/yt-dlp-nightly-builds/releases/latest/download/${asset}" \
