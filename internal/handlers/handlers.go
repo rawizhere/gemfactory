@@ -10,6 +10,7 @@ import (
 	"log/slog"
 
 	"github.com/mymmrac/telego"
+	"github.com/mymmrac/telego/telegoutil"
 )
 
 type Handlers struct {
@@ -35,13 +36,24 @@ func New(services *service.Services, config *config.Config, keyboard *keyboard.M
 	}
 }
 
-// BotCommands is the command menu shown in Telegram clients.
-func BotCommands() []telego.BotCommand {
-	return []telego.BotCommand{
+// BotCommands builds the default and private-chat menus.
+func BotCommands() []telego.SetMyCommandsParams {
+	shared := []telego.BotCommand{
 		{Command: "start", Description: "Start the bot"},
 		{Command: "help", Description: "Show help and command usage"},
 		{Command: "month", Description: "View releases for a month"},
+		{Command: "search", Description: "Search releases by artist"},
 		{Command: "artists", Description: "List tracked artists"},
 		{Command: "metrics", Description: "Show system metrics"},
+	}
+	media := []telego.BotCommand{
+		{Command: "clip", Description: "Download a video clip"},
+		{Command: "gif", Description: "Save a video clip as a GIF"},
+		{Command: "subs", Description: "Download a clip with subtitles"},
+		{Command: "mp3", Description: "Extract audio as an MP3"},
+	}
+	return []telego.SetMyCommandsParams{
+		{Commands: shared, Scope: telegoutil.ScopeDefault()},
+		{Commands: append(shared, media...), Scope: telegoutil.ScopeAllPrivateChats()},
 	}
 }
