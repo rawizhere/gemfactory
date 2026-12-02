@@ -50,7 +50,7 @@ func NewPostgres(ctx context.Context, databaseURL string, logger *slog.Logger) (
 		}
 
 		if logger.Enabled(context.Background(), slog.LevelDebug) {
-			candidate.AddQueryHook(debugQueryHook{logger: logger})
+			candidate = candidate.WithQueryHook(debugQueryHook{logger: logger})
 		}
 
 		pingCtx, pingCancel := context.WithTimeout(ctx, 10*time.Second)

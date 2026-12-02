@@ -80,7 +80,7 @@ func (r *ReleaseRepository) GetTotalCount(ctx context.Context) (int, error) {
 	if err != nil {
 		return 0, fmt.Errorf("failed to count releases: %w", err)
 	}
-	return count, nil
+	return int(count), nil
 }
 
 func (r *ReleaseRepository) Create(ctx context.Context, release *model.Release) error {
