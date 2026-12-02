@@ -65,7 +65,7 @@ func NewClient(botToken string, logger *slog.Logger) (*Client, error) {
 	}, nil
 }
 
-func (c *Client) Start(ctx context.Context, commands []telego.BotCommand, registerRoutes func(*th.BotHandler)) error {
+func (c *Client) Start(ctx context.Context, menus []telego.SetMyCommandsParams, registerRoutes func(*th.BotHandler)) error {
 
 	me, err := c.bot.GetMe(ctx)
 	if err != nil {
@@ -75,8 +75,11 @@ func (c *Client) Start(ctx context.Context, commands []telego.BotCommand, regist
 
 	_ = c.bot.DeleteWebhook(ctx, &telego.DeleteWebhookParams{DropPendingUpdates: true})
 
-	if err := c.SetBotCommands(ctx, commands); err != nil {
-		c.logger.Error("Failed to set bot commands", slog.Any("error", err))
+	for i := range menus {
+		menu := &menus[i]
+		if err := c.bot.SetMyCommands(ctx, menu); err != nil {
+			c.logger.Error("Failed to set bot commands", slog.Any("scope", menu.Scope), slog.Any("error", err))
+		}
 	}
 
 	c.logger.Info("Starting to fetch updates")
@@ -462,14 +465,6 @@ func (c *Client) EditMessageWidgetData(ctx context.Context, params *telego.EditM
 
 func (c *Client) AnswerWidgetQuery(ctx context.Context, params *telego.AnswerWidgetQueryParams) error {
 	return c.bot.AnswerWidgetQuery(ctx, params)
-}
-
-func (c *Client) SetBotCommands(ctx context.Context, commands []telego.BotCommand) error {
-	err := c.bot.SetMyCommands(ctx, &telego.SetMyCommandsParams{Commands: commands})
-	if err != nil {
-		c.logger.Error("Failed to set bot commands", slog.Any("error", err))
-	}
-	return err
 }
 
 var htmlTagRe = regexp.MustCompile(`</?([a-zA-Z][a-zA-Z0-9]*)[^>]*/?>`)
