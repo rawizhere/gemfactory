@@ -42,6 +42,10 @@ func TestFindDateInString(t *testing.T) {
 
 func TestCleanArtistName(t *testing.T) {
 	require.Equal(t, "BLACKPINK extra", cleanArtistName(" BLACKPINK \u202bextra\u202c "))
+	require.Equal(t, "dodree (도드리)", cleanArtistName("dodree (도드리)"))
+	require.Equal(t, "ICHILLIN' J", cleanArtistName("ICHILLIN’ J"))
+	require.Equal(t, "can't be blue", cleanArtistName("can’t be blue"))
+	require.Equal(t, "'hi'", cleanArtistName("‘hi’ 🔥★"))
 }
 
 func TestCleanAlbumURL(t *testing.T) {
@@ -207,6 +211,165 @@ func TestParseEventPageFromDocGreenShiftPreRelease(t *testing.T) {
 	require.Equal(t, "15th Mini Album – GOLDEN HOUR : Part.6", rels[0].AlbumName)
 	require.Empty(t, rels[0].TitleTrack)
 	require.Equal(t, "https://www.youtube.com/playlist?list=OLAK5uy_x", rels[0].MV)
+}
+
+func TestParseEventPageFromDocGreenShiftMultiDate(t *testing.T) {
+	f := &Fetcher{logger: slog.New(slog.DiscardHandler)}
+
+	t.Run("date then label with main date deduplicated", func(t *testing.T) {
+		html := `<html><body>
+<h1 class="entry-title">ONEW 1st Single Album – Illusion (2026)</h1>
+<div class="entry-content">
+<div class="gspb_container outer-a">
+  <div class="gspb_container inner-a"><div class="gspb_text">Release Date</div></div>
+  <div class="gspb_container val-a">
+    <div class="gspb_meta"><span class="gspb_meta_value">October 20, 2026 · Tuesday · KST</span></div>
+    <div class="gspb_text">September 29, 2026 · Tuesday: <br>&#8220;Mind Games&#8221; Release<br>October 7, 2026 · Wednesday · KST:<br>&#8220;Tic Tac Toe&#8221; Release<br>October 20, 2026 · Tuesday · KST:<br>3rd Title Track Release / Album Release</div>
+  </div>
+</div>
+<div class="gspb_container outer-b">
+  <div class="gspb_container inner-b"><div class="gspb_text">Album</div></div>
+  <div class="gspb_container val-b"><span class="gspb_meta_value">1st Single Album – Illusion</span></div>
+</div>
+<div class="gspb_container outer-c">
+  <div class="gspb_container inner-c"><div class="gspb_text">Tracklist</div></div>
+  <div class="gspb_container val-c"><span class="gspb_meta_value">Title – &#8220;Illusion&#8221;</span></div>
+</div>
+</div></body></html>`
+		doc, err := newTestDoc(html)
+		require.NoError(t, err)
+		rels, _, err := f.parseEventPageFromDoc(doc, "https://kpopofficial.com/album/onew-chakgak")
+		require.NoError(t, err)
+		require.Len(t, rels, 3, "rels = %+v", rels)
+		require.Equal(t, "1st Single Album – Illusion", rels[0].Title)
+		require.Equal(t, time.Date(2026, time.October, 20, 0, 0, 0, 0, time.UTC), rels[0].Date)
+		require.Equal(t, "“Mind Games” Release", rels[1].Title)
+		require.Equal(t, time.Date(2026, time.September, 29, 0, 0, 0, 0, time.UTC), rels[1].Date)
+		require.Equal(t, "“Tic Tac Toe” Release", rels[2].Title)
+		require.Equal(t, time.Date(2026, time.October, 7, 0, 0, 0, 0, time.UTC), rels[2].Date)
+	})
+
+	t.Run("label then date", func(t *testing.T) {
+		html := `<html><body>
+<h1 class="entry-title">A2O SOUL Debut Pre-Release Single – SUPERSTAR (2026)</h1>
+<div class="entry-content">
+<div class="gspb_container outer-a">
+  <div class="gspb_container inner-a"><div class="gspb_text">Release Date</div></div>
+  <div class="gspb_container val-a">
+    <div class="gspb_meta"><span class="gspb_meta_value">October 13, 2026 · Tuesday · 6 PM KST</span></div>
+    <div class="gspb_text">MV RELEASE<br>October 12, 2026 · Monday · 6 PM KST<br>SINGLE RELEASE<br>October 13, 2026 · Tuesday · 6 PM KST</div>
+  </div>
+</div>
+<div class="gspb_container outer-b">
+  <div class="gspb_container inner-b"><div class="gspb_text">Album</div></div>
+  <div class="gspb_container val-b"><span class="gspb_meta_value">Debut Album Pre-Release Single – SUPERSTAR</span></div>
+</div>
+</div></body></html>`
+		doc, err := newTestDoc(html)
+		require.NoError(t, err)
+		rels, _, err := f.parseEventPageFromDoc(doc, "https://kpopofficial.com/album/a2o-soul-superstar")
+		require.NoError(t, err)
+		require.Len(t, rels, 2, "rels = %+v", rels)
+		require.Equal(t, "Debut Album Pre-Release Single – SUPERSTAR", rels[0].Title)
+		require.Equal(t, time.Date(2026, time.October, 13, 0, 0, 0, 0, time.UTC), rels[0].Date)
+		require.Equal(t, "MV RELEASE", rels[1].Title)
+		require.Equal(t, time.Date(2026, time.October, 12, 0, 0, 0, 0, time.UTC), rels[1].Date)
+	})
+
+	t.Run("album release line in Album container", func(t *testing.T) {
+		html := `<html><body>
+<h1 class="entry-title">IVE Pre-release – Looks Can Kill (2026)</h1>
+<div class="entry-content">
+<div class="gspb_container outer-a">
+  <div class="gspb_container inner-a"><div class="gspb_text">Release Date</div></div>
+  <div class="gspb_container val-a"><span class="gspb_meta_value">October 19, 2026 · Monday · KST</span></div>
+</div>
+<div class="gspb_container outer-b">
+  <div class="gspb_container inner-b"><div class="gspb_text">Album</div></div>
+  <div class="gspb_container val-b">
+    <div class="gspb_meta"><span class="gspb_meta_value">EP – Looks Can Kill</span></div>
+    <div class="gspb_text">Album Release – October 26, 2026</div>
+  </div>
+</div>
+<div class="gspb_container outer-c">
+  <div class="gspb_container inner-c"><div class="gspb_text">Tracklist</div></div>
+  <div class="gspb_container val-c"><span class="gspb_meta_value">Pre-release – &#8220;Looks Can Kill&#8221;</span></div>
+</div>
+</div></body></html>`
+		doc, err := newTestDoc(html)
+		require.NoError(t, err)
+		rels, _, err := f.parseEventPageFromDoc(doc, "https://kpopofficial.com/album/ive-pre-release-looks-can-kill")
+		require.NoError(t, err)
+		require.Len(t, rels, 2, "rels = %+v", rels)
+		require.Equal(t, "Pre-release “Looks Can Kill”", rels[0].Title)
+		require.Equal(t, time.Date(2026, time.October, 19, 0, 0, 0, 0, time.UTC), rels[0].Date)
+		require.Equal(t, "EP – Looks Can Kill", rels[1].Title)
+		require.Equal(t, time.Date(2026, time.October, 26, 0, 0, 0, 0, time.UTC), rels[1].Date)
+	})
+
+	t.Run("same line colon separator", func(t *testing.T) {
+		html := `<html><body>
+<h1 class="entry-title">YESUNG 2nd Album – Where We Are (2026)</h1>
+<div class="entry-content">
+<div class="gspb_container outer-a">
+  <div class="gspb_container inner-a"><div class="gspb_text">Release Date</div></div>
+  <div class="gspb_container val-a">
+    <div class="gspb_meta"><span class="gspb_meta_value">October 6, 2026 · Tuesday · 6 PM KST</span></div>
+    <div class="gspb_text">September 28, 2026: Pre-release &#8220;Winds of Time&#8221;<br>October 6, 2026 · Tuesday · 6 PM KST: Album Release</div>
+  </div>
+</div>
+<div class="gspb_container outer-b">
+  <div class="gspb_container inner-b"><div class="gspb_text">Album</div></div>
+  <div class="gspb_container val-b"><span class="gspb_meta_value">2nd Album – Where We Are</span></div>
+</div>
+</div></body></html>`
+		doc, err := newTestDoc(html)
+		require.NoError(t, err)
+		rels, _, err := f.parseEventPageFromDoc(doc, "https://kpopofficial.com/album/yesung-where-we-are")
+		require.NoError(t, err)
+		require.Len(t, rels, 2, "rels = %+v", rels)
+		require.Equal(t, "2nd Album – Where We Are", rels[0].Title)
+		require.Equal(t, time.Date(2026, time.October, 6, 0, 0, 0, 0, time.UTC), rels[0].Date)
+		require.Equal(t, "Pre-release “Winds of Time”", rels[1].Title)
+		require.Equal(t, time.Date(2026, time.September, 28, 0, 0, 0, 0, time.UTC), rels[1].Date)
+	})
+}
+
+func TestParseEventPageFromDocPreReleaseTitleAndSpotifyFilter(t *testing.T) {
+	f := &Fetcher{logger: slog.New(slog.DiscardHandler)}
+	html := `<html><body>
+<h1 class="entry-title">A2O SOUL – SUPERSTAR (2026)</h1>
+<div class="entry-content">
+<div class="gspb_container outer-a">
+  <div class="gspb_container inner-a"><div class="gspb_text">Release Date</div></div>
+  <div class="gspb_container val-a"><span class="gspb_meta_value">October 13, 2026</span></div>
+</div>
+<div class="gspb_container outer-b">
+  <div class="gspb_container inner-b"><div class="gspb_text">Tracklist</div></div>
+  <div class="gspb_container val-b"><span class="gspb_meta_value">Pre-release Title – &#8220;SUPERSTAR&#8221;</span></div>
+</div>
+<iframe src="https://open.spotify.com/embed/artist/4F9V7425qp8GwTYw3Nq1xS?utm_source=generator"></iframe>
+<a href="https://open.spotify.com/artist/4F9V7425qp8GwTYw3Nq1xS?si=abc">Spotify</a>
+</div></body></html>`
+	doc, err := newTestDoc(html)
+	require.NoError(t, err)
+	rels, _, err := f.parseEventPageFromDoc(doc, "https://kpopofficial.com/album/a2o")
+	require.NoError(t, err)
+	require.Len(t, rels, 1)
+	require.Equal(t, "Pre-release “SUPERSTAR”", rels[0].Title)
+	require.Equal(t, "SUPERSTAR", rels[0].TitleTrack)
+	require.Empty(t, rels[0].Spotify, "Spotify artist link must be ignored")
+
+	htmlWithAlbum := strings.Replace(html,
+		`<a href="https://open.spotify.com/artist/4F9V7425qp8GwTYw3Nq1xS?si=abc">Spotify</a>`,
+		`<a href="https://open.spotify.com/artist/4F9V7425qp8GwTYw3Nq1xS?si=abc">Artist</a><a href="https://open.spotify.com/album/1DzXeVnrXrHT6hciDfbGLf?si=xyz">Album</a>`,
+		1)
+	doc2, err := newTestDoc(htmlWithAlbum)
+	require.NoError(t, err)
+	rels2, _, err := f.parseEventPageFromDoc(doc2, "https://kpopofficial.com/album/a2o")
+	require.NoError(t, err)
+	require.Len(t, rels2, 1)
+	require.Equal(t, "https://open.spotify.com/album/1DzXeVnrXrHT6hciDfbGLf", rels2[0].Spotify)
 }
 
 func TestTrackName(t *testing.T) {
