@@ -103,6 +103,7 @@ func TestFindArtist(t *testing.T) {
 		{"Hyojung/MIMI (OH MY GIRL)", omg},
 		{"IRENE (Red Velvet)", irene},
 		{"ICHILLIN J", ichillin},
+		{"ICHILLIN' J", ichillin},
 		{"Unknown Artist", nil},
 		{"PLAVE", nil},
 		{"WOODZ", nil},

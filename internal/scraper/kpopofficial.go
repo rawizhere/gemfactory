@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"log/slog"
 
@@ -95,6 +96,12 @@ func (f *Fetcher) parseRESTWindow(ctx context.Context, after, before time.Time, 
 	}
 }
 
+type eventRaw struct {
+	Name   string
+	Date   string
+	IsMain bool
+}
+
 func (f *Fetcher) parseEventPageFromDoc(doc *goquery.Document, url string) ([]*Release, []string, error) {
 	pageTitle := strings.TrimSpace(doc.Find("h1.entry-title, .post-title, h1").First().Text())
 	defaultArtist, defaultAlbum := splitTitle(pageTitle)
@@ -103,13 +110,21 @@ func (f *Fetcher) parseEventPageFromDoc(doc *goquery.Document, url string) ([]*R
 	metaArtist = defaultArtist
 	metaAlbum = defaultAlbum
 
+	var events []eventRaw
+	var subLinks []string
+
 	// GreenShift layout pairs a gspb_text key with a gspb_meta_value in a sibling container.
 	var gspbDate, gspbPre string
+	var gspbExtras []eventRaw
 	doc.Find("div.gspb_text").Each(func(i int, s *goquery.Selection) {
 		key := strings.Join(strings.Fields(s.Text()), " ")
+		if findDateInString(key) != "" {
+			return
+		}
 		lowKey := strings.ToLower(key)
+		outer := s.Parent().Parent()
 		val := ""
-		if outer := s.Parent().Parent(); outer.Length() > 0 {
+		if outer.Length() > 0 {
 			val = strings.Join(strings.Fields(outer.Find("span.gspb_meta_value").First().Text()), " ")
 		}
 		switch lowKey {
@@ -121,34 +136,37 @@ func (f *Fetcher) parseEventPageFromDoc(doc *goquery.Document, url string) ([]*R
 			if val != "" {
 				metaAlbum = strings.Trim(val, " “\"”'[]")
 			}
+			for _, ex := range parseGspbDateLines(outer, s) {
+				if ex.IsMain {
+					gspbExtras = append(gspbExtras, ex)
+				}
+			}
 		case "title track", "title":
 			if val != "" {
 				metaTrack = trackName(val)
 			}
 		case "tracklist":
-			// value is "Title" or "Pre-release", a dash, then the quoted song name
+			// value is "Title", "Pre-release", or "Pre-release Title", a dash, then the quoted song name
 			kind, name, _ := strings.Cut(val, "–")
-			if strings.HasPrefix(strings.ToLower(kind), "pre-release") {
-				gspbPre = trackName(name)
+			lowKind := strings.ToLower(kind)
+			t := trackName(name)
+			if strings.HasPrefix(lowKind, "pre-release") {
+				gspbPre = t
+				if strings.Contains(lowKind, "title") {
+					metaTrack = t
+				}
 			} else {
-				metaTrack = trackName(name)
+				metaTrack = t
 			}
 		default:
 			if len(val) <= 80 && (strings.Contains(lowKey, "release") || strings.Contains(lowKey, "date")) {
 				if d := findDateInString(val); d != "" {
 					gspbDate = d
 				}
+				gspbExtras = append(gspbExtras, parseGspbDateLines(outer, s)...)
 			}
 		}
 	})
-
-	type eventRaw struct {
-		Name   string
-		Date   string
-		IsMain bool
-	}
-	var events []eventRaw
-	var subLinks []string
 
 	doc.Find("tr").Each(func(i int, s *goquery.Selection) {
 		cells := s.Find("td")
@@ -212,12 +230,23 @@ func (f *Fetcher) parseEventPageFromDoc(doc *goquery.Document, url string) ([]*R
 		}
 	})
 
-	if len(events) == 0 && gspbDate != "" {
-		ev := eventRaw{Date: gspbDate, IsMain: true}
-		if gspbPre != "" {
-			ev = eventRaw{Name: "Pre-release “" + gspbPre + "”", Date: gspbDate}
+	if len(events) == 0 && (gspbDate != "" || len(gspbExtras) > 0) {
+		seenDates := make(map[string]bool)
+		if gspbDate != "" {
+			ev := eventRaw{Date: gspbDate, IsMain: true}
+			if gspbPre != "" {
+				ev = eventRaw{Name: "Pre-release “" + gspbPre + "”", Date: gspbDate}
+			}
+			events = append(events, ev)
+			seenDates[gspbDate] = true
 		}
-		events = append(events, ev)
+		for _, ex := range gspbExtras {
+			if seenDates[ex.Date] {
+				continue
+			}
+			seenDates[ex.Date] = true
+			events = append(events, ex)
+		}
 	}
 
 	if isTBA(metaTrack) {
@@ -239,17 +268,28 @@ func (f *Fetcher) parseEventPageFromDoc(doc *goquery.Document, url string) ([]*R
 		}
 	}
 
-	sp, _ := doc.Find("a[href*='open.spotify.com']").Attr("href")
-	if sp == "" {
-		spIframe, _ := doc.Find("iframe[src*='open.spotify.com']").Attr("src")
-		if spIframe != "" {
-			sp = strings.Replace(spIframe, "/embed/", "/", 1)
+	var sp string
+	isSpotifyRelease := func(u string) bool {
+		return strings.Contains(u, "/album/") || strings.Contains(u, "/track/") || strings.Contains(u, "/playlist/")
+	}
+	doc.Find("a[href*='open.spotify.com']").EachWithBreak(func(_ int, s *goquery.Selection) bool {
+		if href, _ := s.Attr("href"); isSpotifyRelease(href) {
+			sp = href
+			return false
 		}
+		return true
+	})
+	if sp == "" {
+		doc.Find("iframe[src*='open.spotify.com']").EachWithBreak(func(_ int, s *goquery.Selection) bool {
+			if src, _ := s.Attr("src"); isSpotifyRelease(src) {
+				sp = strings.Replace(src, "/embed/", "/", 1)
+				return false
+			}
+			return true
+		})
 	}
 	if sp != "" {
-		if idx := strings.Index(sp, "?"); idx != -1 {
-			sp = sp[:idx]
-		}
+		sp, _, _ = strings.Cut(sp, "?")
 	}
 
 	var releases []*Release
@@ -406,12 +446,77 @@ func findDateInString(t string) string {
 	return ""
 }
 
+// parseGspbDateLines extracts dated sub-events from sibling gspb_text blocks split on <br> or newlines.
+func parseGspbDateLines(outer, keySel *goquery.Selection) []eventRaw {
+	if outer.Length() == 0 {
+		return nil
+	}
+	var out []eventRaw
+	outer.Find("div.gspb_text").Each(func(_ int, el *goquery.Selection) {
+		if el.Get(0) == keySel.Get(0) {
+			return
+		}
+		clone := el.Clone()
+		clone.Find("br").ReplaceWithHtml("\n")
+		var pending string
+		lastUnnamed := -1
+		for raw := range strings.SplitSeq(clone.Text(), "\n") {
+			line := strings.Join(strings.Fields(raw), " ")
+			if line == "" {
+				continue
+			}
+			if d := findDateInString(line); d != "" {
+				loc := dateRegex.FindStringIndex(line)
+				label := strings.Trim(line[:loc[0]], " \t:·-–—")
+				if label == "" {
+					for _, sep := range []string{": ", "–"} {
+						if _, rhs, ok := strings.Cut(line[loc[1]:], sep); ok {
+							if s := strings.TrimSpace(rhs); s != "" {
+								label = s
+								break
+							}
+						}
+					}
+				}
+				if label == "" {
+					label = pending
+				}
+				pending = ""
+				isMain := strings.Contains(strings.ToLower(label), "album release")
+				out = append(out, eventRaw{Name: label, Date: d, IsMain: isMain})
+				if label == "" {
+					lastUnnamed = len(out) - 1
+				} else {
+					lastUnnamed = -1
+				}
+				continue
+			}
+			label := strings.Trim(line, " \t:·-–—")
+			if label == "" {
+				continue
+			}
+			if lastUnnamed >= 0 {
+				out[lastUnnamed].Name = label
+				out[lastUnnamed].IsMain = strings.Contains(strings.ToLower(label), "album release")
+				lastUnnamed = -1
+			} else {
+				pending = label
+			}
+		}
+	})
+	return out
+}
+
 func cleanArtistName(s string) string {
-	var r []rune
+	var b strings.Builder
 	for _, c := range s {
-		if c < 0x2000 {
-			r = append(r, c)
+		switch {
+		case c == '’' || c == '‘':
+			b.WriteByte('\'')
+		case unicode.Is(unicode.Cf, c) || unicode.IsControl(c) || unicode.IsSymbol(c):
+		default:
+			b.WriteRune(c)
 		}
 	}
-	return strings.TrimSpace(string(r))
+	return strings.TrimSpace(b.String())
 }

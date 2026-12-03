@@ -452,6 +452,7 @@ func (s *ReleaseService) GetByArtist(ctx context.Context, artistName string) (st
 var staticAliases = map[string]string{
 	"tomorrow x together": "txt",
 	"ichillin j":          "ichillin'",
+	"ichillin' j":         "ichillin'",
 }
 
 var collabSplitter = regexp.MustCompile(`(?i)\s+(?:x|feat\.?|ft\.?|with|&)\s+|[,/]`)
