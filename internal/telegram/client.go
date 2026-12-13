@@ -22,7 +22,10 @@ import (
 	"gemfactory/internal/media"
 )
 
-const maxMessageLength = 4000
+const (
+	maxMessageLength = 4000
+	chunkSendDelay   = 350 * time.Millisecond
+)
 
 type Client struct {
 	bot    *telego.Bot
@@ -105,6 +108,15 @@ func (c *Client) SendMessage(ctx context.Context, chatID int64, text string) err
 func (c *Client) SendMessageWithMarkup(ctx context.Context, chatID int64, text string, markup telego.ReplyMarkup) error {
 	chunks := splitMessage(text, maxMessageLength)
 	for i, chunk := range chunks {
+		if i > 0 {
+			// Brief pause between chunks so Telegram delivers them in order.
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(chunkSendDelay):
+			}
+		}
+
 		params := telegoutil.Message(telegoutil.ID(chatID), chunk).WithParseMode(telego.ModeHTML)
 		params.LinkPreviewOptions = &telego.LinkPreviewOptions{IsDisabled: true}
 
