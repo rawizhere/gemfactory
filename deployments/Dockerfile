@@ -9,7 +9,7 @@ COPY . .
 
 RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -trimpath -o gemfactory ./cmd/bot
 
-FROM alpine:3.24
+FROM alpine:3.25
 ARG CACHEBUST=1
 RUN apk upgrade --no-cache && apk add --no-cache \
     ca-certificates \
