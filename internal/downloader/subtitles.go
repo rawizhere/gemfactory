@@ -45,7 +45,8 @@ func (s *Service) subtitlesForClip(
 	workbench := s.workbenchDir(videoID)
 
 	cfg := translate.ResolveConfig(ctx, s.cfg)
-	res, err := ResolveSubtitleTrack(meta, requestedLang, cfg.SourcePrefRU)
+	directRU := job.Request.SubsNoLLM || cfg.YouTubeOnly
+	res, err := ResolveSubtitleTrack(meta, requestedLang, cfg.SourcePrefRU, directRU)
 	if err != nil {
 		return "", err
 	}
@@ -898,15 +899,16 @@ type SubtitleTrackResolution struct {
 	FinalLang  string
 }
 
-// ResolveSubtitleTrack uses creator-uploaded tracks only; direct when the target exists, otherwise LLM translation from the closest source.
-func ResolveSubtitleTrack(meta *SourceMeta, requested string, sourcePref []string) (*SubtitleTrackResolution, error) {
+// ResolveSubtitleTrack uses creator-uploaded tracks only; direct when the target exists
+// (for ru only when allowDirectRU is true), otherwise translation from the closest source.
+func ResolveSubtitleTrack(meta *SourceMeta, requested string, sourcePref []string, allowDirectRU bool) (*SubtitleTrackResolution, error) {
 	if meta == nil || len(meta.Subtitles) == 0 {
 		return nil, fmt.Errorf("no subtitles found for this video")
 	}
 	target := normalizeLang(requested)
 
-	// Manual ru tracks are YouTube machine translations, so ru output always comes from the LLM.
-	if target != "ru" {
+	// Manual ru tracks are often YouTube machine translations, so LLM mode skips them unless allowDirectRU is true.
+	if target != "ru" || allowDirectRU {
 		if key := findTrack(meta.Subtitles, target); key != "" {
 			return &SubtitleTrackResolution{
 				TrackURL:   meta.Subtitles[key][0].URL,
