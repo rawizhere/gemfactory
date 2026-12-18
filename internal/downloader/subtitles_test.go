@@ -185,36 +185,55 @@ func TestResolveSubtitleTrack(t *testing.T) {
 		},
 	}
 
-	koRes, err := ResolveSubtitleTrack(meta, "ko", nil)
+	koRes, err := ResolveSubtitleTrack(meta, "ko", nil, false)
 	require.NoError(t, err)
 	require.Equal(t, "ko", koRes.FinalLang, "want ko direct: %+v", koRes)
 	require.Empty(t, koRes.TargetLang, "want ko direct: %+v", koRes)
 
-	enUSRes, err := ResolveSubtitleTrack(meta, "en-US", nil)
+	enUSRes, err := ResolveSubtitleTrack(meta, "en-US", nil, false)
 	require.NoError(t, err)
 	require.Equal(t, "en", enUSRes.FinalLang, "want en direct: %+v", enUSRes)
 	require.Empty(t, enUSRes.TargetLang, "want en direct: %+v", enUSRes)
 
-	ruRes, err := ResolveSubtitleTrack(meta, "ru", nil)
+	ruRes, err := ResolveSubtitleTrack(meta, "ru", nil, false)
 	require.NoError(t, err)
 	require.Equal(t, "ru", ruRes.FinalLang)
 	require.Equal(t, "ru", ruRes.TargetLang, "want translated from ko to ru: %+v", ruRes)
 	require.Equal(t, "ko", ruRes.SourceLang, "want translated from ko to ru: %+v", ruRes)
 
+	// With allowDirectRU=true (nollm), a manual ru track is used directly without translation.
+	metaWithRU := &SourceMeta{
+		Subtitles: map[string][]SubtitleTrack{
+			"en": {{Ext: "vtt", URL: "https://example.com/en"}},
+			"ru": {{Ext: "vtt", URL: "https://example.com/ru"}},
+		},
+	}
+	ruDirect, err := ResolveSubtitleTrack(metaWithRU, "ru", []string{"en", "ko"}, true)
+	require.NoError(t, err)
+	require.Equal(t, "ru", ruDirect.FinalLang)
+	require.Equal(t, "ru", ruDirect.SourceLang)
+	require.Empty(t, ruDirect.TargetLang)
+
+	// With allowDirectRU=false (LLM mode), manual ru track is still skipped in favor of sourcePref.
+	ruLLM, err := ResolveSubtitleTrack(metaWithRU, "ru", []string{"en", "ko"}, false)
+	require.NoError(t, err)
+	require.Equal(t, "en", ruLLM.SourceLang)
+	require.Equal(t, "ru", ruLLM.TargetLang)
+
 	autoFr := &SourceMeta{
 		AutomaticCaptions: map[string][]SubtitleTrack{"fr": {{Ext: "vtt", URL: "https://example.com/auto-fr"}}},
 	}
-	_, err = ResolveSubtitleTrack(autoFr, "fr", nil)
+	_, err = ResolveSubtitleTrack(autoFr, "fr", nil, false)
 	require.Error(t, err, "expected error when only auto captions exist")
 
 	autoOnly := &SourceMeta{
 		AutomaticCaptions: map[string][]SubtitleTrack{"ko": {{Ext: "vtt", URL: "https://example.com/auto-ko"}}},
 	}
-	_, err = ResolveSubtitleTrack(autoOnly, "en", nil)
+	_, err = ResolveSubtitleTrack(autoOnly, "en", nil, false)
 	require.Error(t, err, "expected error when only auto captions exist")
 
 	emptyMeta := &SourceMeta{}
-	_, err = ResolveSubtitleTrack(emptyMeta, "en", nil)
+	_, err = ResolveSubtitleTrack(emptyMeta, "en", nil, false)
 	require.Error(t, err, "expected error when no subtitles exist")
 }
 
