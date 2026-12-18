@@ -69,6 +69,9 @@ var (
 	ClipMaxDurationSeconds   = intKey("CLIP_MAX_DURATION_SECONDS", 300, 5, 3600)
 	ClipMaxDurationHQSeconds = intKey("CLIP_MAX_DURATION_HQ_SECONDS", 30, 5, 600)
 	YTDLPProxy               = Key{Name: "YTDLP_PROXY"}
+	YTDLPCDNStrategy         = Key{Name: "YTDLP_CDN_STRATEGY", Def: "fallback_first", Validate: oneOf("fallback_first", "primary_first", "off")}
+	YTDLPSocketTimeout       = intKey("YTDLP_SOCKET_TIMEOUT", 10, 3, 60)
+	YTDLPRetries             = intKey("YTDLP_RETRIES", 1, 0, 10)
 	ClipCRF                  = intKey("CLIP_CRF", 20, 15, 35)
 	SubsCRF                  = intKey("SUBS_CRF", 20, 15, 35)
 	ClipPreset               = Key{Name: "CLIP_PRESET", Def: "fast", Validate: oneOf("ultrafast", "superfast", "veryfast", "faster", "fast", "medium", "slow")}
@@ -102,7 +105,7 @@ var (
 // Editable lists the keys managed by the web settings panel, in display order.
 var Editable = []Key{
 	DownloadConcurrency, DownloadRetentionHours, TGFileLimitMB, ClipMaxDurationSeconds, ClipMaxDurationHQSeconds,
-	YTDLPProxy, ClipCRF, SubsCRF, ClipPreset, ClipAudioBitrate, ClipDeleteStatus,
+	YTDLPProxy, YTDLPCDNStrategy, YTDLPSocketTimeout, YTDLPRetries, ClipCRF, SubsCRF, ClipPreset, ClipAudioBitrate, ClipDeleteStatus,
 	TranslationTimeout, SubsYouTubeOnly, SubsSourcePrefRU, TranslationPrompt, GeminiAPIKey, GeminiModel,
 	GrokEnabled, GrokRateLimit, GrokMaxChars, GrokPrompt, GrokRetellPrompt, GrokOpinionPrompt,
 	ScraperUserAgents,
