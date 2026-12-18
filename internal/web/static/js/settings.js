@@ -19,6 +19,16 @@ const SECTIONS = [
       FIELD('CLIP_MAX_DURATION_SECONDS', 'Max Clip Length', 'number', { min: 5, max: 3600, unit: 'sec', hint: 'Standard quality limit; end past video length clamps to the end' }),
       FIELD('CLIP_MAX_DURATION_HQ_SECONDS', 'Max HQ Clip Length', 'number', { min: 5, max: 600, unit: 'sec', hint: 'Limit for hq clips' }),
       FIELD('YTDLP_PROXY', 'yt-dlp Proxy', 'text', { placeholder: 'socks5://host:port (empty = direct)', hint: 'Applies to new yt-dlp processes' }),
+      FIELD('YTDLP_CDN_STRATEGY', 'YouTube CDN Strategy', 'select', {
+        options: [
+          ['fallback_first', 'Alternative CDNs first, primary last'],
+          ['primary_first', 'Primary CDN first, fallback on timeout'],
+          ['off', 'Primary CDN only (no fallback)'],
+        ],
+        hint: 'Controls how yt-dlp picks googlevideo.com CDN hosts from mn=',
+      }),
+      FIELD('YTDLP_SOCKET_TIMEOUT', 'yt-dlp Socket Timeout', 'number', { min: 3, max: 60, unit: 'sec', hint: 'Per-read socket timeout for yt-dlp' }),
+      FIELD('YTDLP_RETRIES', 'yt-dlp Retries', 'number', { min: 0, max: 10, hint: 'Download retry count inside yt-dlp before fallback' }),
       FIELD('CLIP_DELETE_STATUS', 'Status Card After Completion', 'select', { options: [['false', 'Keep status message'], ['true', 'Delete status message']] }),
     ],
     extra: 'storage',

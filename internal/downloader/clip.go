@@ -20,6 +20,7 @@ import (
 
 	"gemfactory/internal/format"
 	"gemfactory/internal/media"
+	"gemfactory/internal/settings"
 )
 
 var ErrIncompleteStream = errors.New("incomplete stream: video duration is shorter than expected")
@@ -81,6 +82,16 @@ func formatSelector(quality string, hq, shorts, audioOnly, vertical bool) string
 
 // baseYTDLPArgs returns the common flags for every yt-dlp invocation.
 func (s *Service) baseYTDLPArgs(ctx context.Context, cookieFile string) []string {
+	socketTimeout := 10
+	retries := 1
+	if s.cfg != nil {
+		if st := s.cfg.Int(ctx, settings.YTDLPSocketTimeout); st > 0 {
+			socketTimeout = st
+		}
+		if r := s.cfg.Int(ctx, settings.YTDLPRetries); r >= 0 {
+			retries = r
+		}
+	}
 	args := []string{
 		"--ignore-config",
 		"--no-playlist",
@@ -94,8 +105,8 @@ func (s *Service) baseYTDLPArgs(ctx context.Context, cookieFile string) []string
 		"--extractor-args", "youtube:player_client=default,mweb,web_safari",
 		"--progress-template", "download:[download] %(progress._percent_str)s of %(progress._total_bytes_estimate_str|progress._total_bytes_str)s at %(progress._speed_str)s ETA %(progress._eta_str)s",
 		"--extractor-retries", "3",
-		"--socket-timeout", "10",
-		"--retries", "1",
+		"--socket-timeout", strconv.Itoa(socketTimeout),
+		"--retries", strconv.Itoa(retries),
 		"--fragment-retries", "3",
 	}
 	args = append(args, s.authArgs(ctx, cookieFile)...)
@@ -126,13 +137,24 @@ type dlOpts struct {
 
 func (o dlOpts) sectionMs() float64 { return max(o.endMs-o.startMs, 0) }
 
-// download runs the yt-dlp download, switching to a fallback CDN on googlevideo timeouts or retrying once.
+// download runs the yt-dlp download according to the configured CDN strategy.
 func (s *Service) download(ctx context.Context, o dlOpts) error {
+	strategy := settings.YTDLPCDNStrategy.Def
+	if s.cfg != nil {
+		if v := s.cfg.Value(ctx, settings.YTDLPCDNStrategy); v != "" {
+			strategy = v
+		}
+	}
+
+	if strategy == "fallback_first" && IsYouTubeURL(o.req.URL) {
+		return s.downloadFallbackFirst(ctx, o)
+	}
+
 	err := s.downloadOnce(ctx, o)
 	if err == nil {
 		return nil
 	}
-	if isGooglevideoNetworkError(err) {
+	if strategy == "primary_first" && isGooglevideoNetworkError(err) {
 		return s.downloadWithFallbackCDN(ctx, o, err)
 	}
 	s.logger.Warn("download failed, retrying once", slog.String("url", o.req.URL), slog.Any("error", err))
