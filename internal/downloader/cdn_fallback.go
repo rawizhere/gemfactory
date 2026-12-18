@@ -204,6 +204,77 @@ func (s *Service) fetchInfoJSON(ctx context.Context, o dlOpts) ([]byte, error) {
 	return out, nil
 }
 
+func (s *Service) downloadWithInfoJSON(ctx context.Context, o dlOpts, data []byte) error {
+	tmpFile, err := os.CreateTemp("", "gemfactory-info-*.json")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmpFile.Name()
+	defer func() { _ = os.Remove(tmpPath) }()
+
+	if _, err := tmpFile.Write(data); err != nil {
+		_ = tmpFile.Close()
+		return err
+	}
+	if err := tmpFile.Close(); err != nil {
+		return err
+	}
+
+	fbOpts := o
+	fbOpts.infoJSONPath = tmpPath
+	return s.downloadOnce(ctx, fbOpts)
+}
+
+func (s *Service) tryFallbackCDNs(ctx context.Context, o dlOpts, rawJSON []byte, candidates []cdnCandidate) error {
+	var lastErr error
+	for _, c := range candidates {
+		if !probeCDNHost(ctx, c.probeURL) {
+			s.logger.Info("fallback CDN unreachable, skipping", slog.String("cdn", c.cdn), slog.String("probe_url", c.probeURL))
+			continue
+		}
+
+		rewritten, n, err := rewriteInfoJSONCDN(rawJSON, c.cdn)
+		if err != nil || n == 0 {
+			continue
+		}
+
+		s.logger.Info("downloading with alternative CDN",
+			slog.String("url", o.req.URL),
+			slog.String("cdn", c.cdn),
+			slog.Int("rewritten_urls", n))
+
+		if dlErr := s.downloadWithInfoJSON(ctx, o, rewritten); dlErr == nil {
+			return nil
+		} else {
+			lastErr = dlErr
+		}
+	}
+	if lastErr != nil {
+		return lastErr
+	}
+	return fmt.Errorf("no reachable fallback CDNs")
+}
+
+func (s *Service) downloadFallbackFirst(ctx context.Context, o dlOpts) error {
+	rawJSON, err := s.fetchInfoJSON(ctx, o)
+	if err != nil {
+		s.logger.Warn("failed to fetch info json for CDN selection, falling back to direct download", slog.Any("error", err))
+		return s.downloadOnce(ctx, o)
+	}
+
+	candidates := extractFallbackCDNs(rawJSON)
+	if len(candidates) > 0 {
+		if fbErr := s.tryFallbackCDNs(ctx, o, rawJSON, candidates); fbErr == nil {
+			return nil
+		} else {
+			s.logger.Warn("alternative CDNs failed, trying primary CDN last",
+				slog.String("url", o.req.URL),
+				slog.Any("error", fbErr))
+		}
+	}
+	return s.downloadWithInfoJSON(ctx, o, rawJSON)
+}
+
 func (s *Service) downloadWithFallbackCDN(ctx context.Context, o dlOpts, origErr error) error {
 	s.logger.Warn("googlevideo download timed out, trying fallback CDN",
 		slog.String("url", o.req.URL),
@@ -220,45 +291,8 @@ func (s *Service) downloadWithFallbackCDN(ctx context.Context, o dlOpts, origErr
 		return origErr
 	}
 
-	lastErr := origErr
-	for _, c := range candidates {
-		if !probeCDNHost(ctx, c.probeURL) {
-			s.logger.Info("fallback CDN unreachable, skipping", slog.String("cdn", c.cdn), slog.String("probe_url", c.probeURL))
-			continue
-		}
-
-		rewritten, n, err := rewriteInfoJSONCDN(rawJSON, c.cdn)
-		if err != nil || n == 0 {
-			continue
-		}
-
-		tmpFile, err := os.CreateTemp("", "gemfactory-info-*.json")
-		if err != nil {
-			lastErr = err
-			continue
-		}
-		tmpPath := tmpFile.Name()
-		if _, err := tmpFile.Write(rewritten); err != nil {
-			_ = tmpFile.Close()
-			_ = os.Remove(tmpPath)
-			lastErr = err
-			continue
-		}
-		_ = tmpFile.Close()
-
-		s.logger.Info("retrying download with fallback CDN",
-			slog.String("url", o.req.URL),
-			slog.String("cdn", c.cdn),
-			slog.Int("rewritten_urls", n))
-
-		fbOpts := o
-		fbOpts.infoJSONPath = tmpPath
-		dlErr := s.downloadOnce(ctx, fbOpts)
-		_ = os.Remove(tmpPath)
-		if dlErr == nil {
-			return nil
-		}
-		lastErr = dlErr
+	if err := s.tryFallbackCDNs(ctx, o, rawJSON, candidates); err != nil {
+		return err
 	}
-	return lastErr
+	return nil
 }
