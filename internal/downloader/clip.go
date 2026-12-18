@@ -119,16 +119,20 @@ type dlOpts struct {
 	startMs, endMs float64
 	vertical       bool
 	fallback       bool // switch to the incomplete-stream retry fetch path
+	infoJSONPath   string
 	onProgress     func(ProgressUpdate)
 }
 
 func (o dlOpts) sectionMs() float64 { return max(o.endMs-o.startMs, 0) }
 
-// download runs the yt-dlp download with one retry on failure.
+// download runs the yt-dlp download, switching to a fallback CDN on googlevideo timeouts or retrying once.
 func (s *Service) download(ctx context.Context, o dlOpts) error {
 	err := s.downloadOnce(ctx, o)
 	if err == nil {
 		return nil
+	}
+	if isGooglevideoNetworkError(err) {
+		return s.downloadWithFallbackCDN(ctx, o, err)
 	}
 	s.logger.Warn("download failed, retrying once", slog.String("url", o.req.URL), slog.Any("error", err))
 	time.Sleep(10 * time.Second)
@@ -162,7 +166,11 @@ func (s *Service) downloadOnce(ctx context.Context, o dlOpts) error {
 		ext = ".mp4"
 	}
 	baseOut := strings.TrimSuffix(o.out, ext)
-	args = append(args, "-o", baseOut+".%(ext)s", o.req.URL)
+	if o.infoJSONPath != "" {
+		args = append(args, "--load-info-json", o.infoJSONPath, "-o", baseOut+".%(ext)s")
+	} else {
+		args = append(args, "-o", baseOut+".%(ext)s", o.req.URL)
+	}
 
 	cmd := exec.CommandContext(ctx, bin, args...)
 	s.logger.Info("yt-dlp download starting",
