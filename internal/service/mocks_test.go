@@ -15,9 +15,11 @@ type mockReleaseRepo struct {
 	updated       []*model.Release
 	deleted       []int
 	errByDateRage error
+	rangeStart    time.Time
 }
 
 func (m *mockReleaseRepo) GetByDateRange(ctx context.Context, start, end time.Time) ([]model.Release, error) {
+	m.rangeStart = start
 	return m.byDateRange, m.errByDateRage
 }
 

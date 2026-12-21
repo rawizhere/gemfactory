@@ -10,7 +10,6 @@ import (
 	"html/template"
 	"log/slog"
 	"strings"
-	"time"
 
 	"github.com/mymmrac/telego"
 	"github.com/mymmrac/telego/telegoutil"
@@ -124,10 +123,9 @@ func (h *UserHandlers) HandleMonthCallback(ctx context.Context, callback *telego
 		chat := callback.Message.GetChat()
 		if chat.Type == telego.ChatTypePrivate && h.Services != nil && h.Services.Settings != nil && h.Services.Settings.Bool(ctx, settings.WidgetReleasesEnabled) {
 			month := strings.TrimPrefix(callback.Data, "month_")
-			monthWithYear := fmt.Sprintf("%s-%d", month, time.Now().Year())
-			releases, err := h.Services.Release.GetReleasesForMonth(ctx, monthWithYear, false, false)
+			releases, err := h.Services.Release.GetReleasesForMonth(ctx, month, false, false)
 			if err != nil {
-				return fmt.Errorf("failed to get releases for month %s: %w", monthWithYear, err)
+				return fmt.Errorf("failed to get releases for month %s: %w", month, err)
 			}
 			if releases != "" {
 				if h.sendReleasesWidget(ctx, &telego.Message{Chat: chat}, parseReleasesWidgetData(releases), h.Keyboard.GetMainKeyboard()) {

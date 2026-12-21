@@ -199,3 +199,27 @@ func TestUpsertMatching(t *testing.T) {
 		require.Equal(t, "https://youtu.be/a", repo.updated[0].MV)
 	})
 }
+
+func TestNearestYear(t *testing.T) {
+	december := time.Date(2026, time.December, 22, 0, 0, 0, 0, time.UTC)
+	january := time.Date(2027, time.January, 3, 0, 0, 0, 0, time.UTC)
+	require.Equal(t, 2027, nearestYear(1, december))
+	require.Equal(t, 2026, nearestYear(12, december))
+	require.Equal(t, 2026, nearestYear(12, january))
+	require.Equal(t, 2027, nearestYear(1, january))
+}
+
+func TestGetReleasesForMonthKeepsExplicitYear(t *testing.T) {
+	repo := &mockReleaseRepo{}
+	svc := &ReleaseService{repo: repo, logger: slog.New(slog.DiscardHandler)}
+	_, err := svc.GetReleasesForMonth(context.Background(), "january-2020", false, false)
+	require.NoError(t, err)
+	require.Equal(t, 2020, repo.rangeStart.Year())
+}
+
+func TestFindExistingIgnoresEmptyTracks(t *testing.T) {
+	day := time.Date(2026, time.May, 1, 0, 0, 0, 0, time.UTC)
+	existing := []model.Release{{ReleaseID: 1, Title: "Album X", AlbumName: "Album X", Date: day, SourceURL: "https://x/1"}}
+	other := &model.Release{Title: "Other Y", AlbumName: "Other Y", Date: day, SourceURL: "https://x/2"}
+	require.Nil(t, findExisting(existing, other))
+}

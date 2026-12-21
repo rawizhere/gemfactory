@@ -38,7 +38,7 @@ type slogLogger struct{ l *slog.Logger }
 func (z slogLogger) Debugf(format string, args ...any) { z.l.Debug(fmt.Sprintf(format, args...)) }
 func (z slogLogger) Errorf(format string, args ...any) { z.l.Error(fmt.Sprintf(format, args...)) }
 
-// retryCaller retries an API call once on transient failures (dead keep-alive conns, 5xx).
+// retryCaller retries an API call once on transient failures (dead keep-alive conns, 5xx); a file upload streams its body once, so it is not retried.
 type retryCaller struct {
 	next telegoapi.Caller
 	log  *slog.Logger
@@ -46,7 +46,7 @@ type retryCaller struct {
 
 func (c retryCaller) Call(ctx context.Context, url string, data *telegoapi.RequestData) (*telegoapi.Response, error) {
 	res, err := c.next.Call(ctx, url, data)
-	if err == nil || ctx.Err() != nil {
+	if err == nil || ctx.Err() != nil || data.BodyStream != nil {
 		return res, err
 	}
 	c.log.Warn("telegram api call failed, retrying once", slog.Any("error", err))

@@ -23,8 +23,6 @@ type Manager struct {
 	config            *config.Config
 	tg                *telegram.Client
 	allMonthsKeyboard telego.InlineKeyboardMarkup
-	mainMonthKeyboard telego.InlineKeyboardMarkup
-	lastMonth         int
 }
 
 func NewManager(releaseService *service.ReleaseService, tg *telegram.Client, config *config.Config, logger *slog.Logger) *Manager {
@@ -35,14 +33,9 @@ func NewManager(releaseService *service.ReleaseService, tg *telegram.Client, con
 		config:         config,
 	}
 
-	k.initKeyboards()
+	k.initAllMonthsKeyboard()
 
 	return k
-}
-
-func (k *Manager) initKeyboards() {
-	k.initAllMonthsKeyboard()
-	k.updateMainMonthKeyboard()
 }
 
 // monthButton is a "January" button with "month_january" callback data.
@@ -67,36 +60,21 @@ func (k *Manager) initAllMonthsKeyboard() {
 	k.allMonthsKeyboard = *telegoutil.InlineKeyboard(rows...)
 }
 
-func (k *Manager) updateMainMonthKeyboard() {
+// GetMainKeyboard offers the previous, current and next month.
+func (k *Manager) GetMainKeyboard() *telego.InlineKeyboardMarkup {
 	loc, err := time.LoadLocation(k.config.Timezone)
 	if err != nil {
 		k.logger.Error("Failed to load timezone", slog.String("timezone", k.config.Timezone), slog.Any("error", err))
 		loc = time.UTC
 	}
 
-	currentMonth := int(time.Now().In(loc).Month())
-	if currentMonth == k.lastMonth {
-		return
-	}
-
-	cur := time.Month(currentMonth)
-	buttons := []telego.InlineKeyboardButton{
-		monthButton((cur+10)%12 + 1), // previous month
+	cur := time.Now().In(loc).Month()
+	return telegoutil.InlineKeyboard(telegoutil.InlineKeyboardRow(
+		monthButton((cur+10)%12+1), // previous month
 		monthButton(cur),
-		monthButton(cur%12 + 1), // next month
+		monthButton(cur%12+1), // next month
 		telegoutil.InlineKeyboardButton("...").WithCallbackData("show_all_months"),
-	}
-
-	k.lastMonth = currentMonth
-	k.mainMonthKeyboard = *telegoutil.InlineKeyboard(telegoutil.InlineKeyboardRow(buttons...))
-
-	k.logger.Info("Updated main month keyboard", slog.String("current_month", model.Months[currentMonth-1]))
-}
-
-func (k *Manager) GetMainKeyboard() *telego.InlineKeyboardMarkup {
-	k.updateMainMonthKeyboard()
-	kb := k.mainMonthKeyboard
-	return &kb
+	))
 }
 
 func (k *Manager) GetAllMonthsKeyboard() *telego.InlineKeyboardMarkup {
@@ -111,13 +89,10 @@ func (k *Manager) HandleMonthCallback(ctx context.Context, callback *telego.Call
 	chatID := callback.Message.GetChat().ID
 
 	month := strings.TrimPrefix(callback.Data, "month_")
-	currentYear := time.Now().Year()
-	monthWithYear := fmt.Sprintf("%s-%d", month, currentYear)
-
-	releases, err := k.releaseService.GetReleasesForMonth(ctx, monthWithYear, false, false)
+	releases, err := k.releaseService.GetReleasesForMonth(ctx, month, false, false)
 	if err != nil {
-		k.logger.Error("Failed to get releases for month", slog.String("month", monthWithYear), slog.Any("error", err))
-		return fmt.Errorf("failed to get releases for month %s: %w", monthWithYear, err)
+		k.logger.Error("Failed to get releases for month", slog.String("month", month), slog.Any("error", err))
+		return fmt.Errorf("failed to get releases for month %s: %w", month, err)
 	}
 
 	response := releases

@@ -86,9 +86,9 @@ func (p *Provider) Value(ctx context.Context, k Key) string {
 	return v
 }
 
-// Int returns the effective value of k as a positive integer, falling back to the key's default.
+// Int returns the effective value of k as an integer; zero counts only where the key allows it, else the default applies.
 func (p *Provider) Int(ctx context.Context, k Key) int {
-	if v, err := strconv.Atoi(p.Value(ctx, k)); err == nil && v > 0 {
+	if v, err := strconv.Atoi(p.Value(ctx, k)); err == nil && (v > 0 || v == 0 && k.Validate != nil && k.Validate("0") == nil) {
 		return v
 	}
 	v, _ := strconv.Atoi(k.Def)

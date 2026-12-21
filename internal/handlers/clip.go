@@ -8,6 +8,7 @@ import (
 	"html"
 	"strings"
 	"sync"
+	"time"
 	"unicode/utf8"
 
 	"log/slog"
@@ -30,6 +31,9 @@ const (
 	maxWidgetDataBytes  = 1024
 	maxWidgetQueryBytes = 64
 	maxPendingWidgets   = 500
+
+	// uploadTimeout bounds one result upload, which runs while the job holds its download slot.
+	uploadTimeout = 10 * time.Minute
 )
 
 type pendingClipWidget struct {
@@ -87,7 +91,7 @@ func (h *ClipHandlers) DirectLink(ctx context.Context, message *telego.Message, 
 		return
 	}
 
-	hint := fmt.Sprintf("To cut a clip, specify a time interval:\n<code>/clip %s 0:10 0:30</code>\n\nOr extract audio:\n<code>/mp3 %s 0:10 0:30</code>",
+	hint := fmt.Sprintf("To cut a clip, specify a time interval:\n<code>/clip %s 0:10 0:30</code>\n\nOr extract the full audio track:\n<code>/mp3 %s</code>",
 		html.EscapeString(rawURL), html.EscapeString(rawURL))
 	_ = h.TG.SendMessage(ctx, chatID, hint)
 }
@@ -125,7 +129,7 @@ func (h *ClipHandlers) Help(ctx context.Context, message *telego.Message) {
 			text = "<b>/mp3</b> — Extract audio track from video\n\n" +
 				"<code>/mp3 &lt;url&gt; [start] [end]</code>\n\n" +
 				"• Extracts high-quality MP3 (192 kbps)\n" +
-				"• Timecodes are optional for Shorts, TikTok, Instagram and X\n" +
+				"• Without timecodes you get the full track\n" +
 				"Example: <code>/mp3 https://youtu.be/dQw4w9WgXcQ 0:43 1:15</code>"
 		default:
 			h.user.Help(ctx, message)
@@ -159,7 +163,11 @@ func (h *ClipHandlers) handleClipCommand(ctx context.Context, message *telego.Me
 			return
 		}
 	}
-	parsed, err := downloader.ParseClipArgs(args)
+	parse := downloader.ParseClipArgs
+	if audioOnly {
+		parse = downloader.ParseAudioArgs
+	}
+	parsed, err := parse(args)
 	if err != nil {
 		_ = h.TG.SendMessage(ctx, chatID, "Error: "+html.EscapeString(err.Error()))
 		return
@@ -362,7 +370,9 @@ func (h *ClipHandlers) newCallbacks(chatID int64, statusID int, isWidget bool, p
 			})
 		}
 
-		if sendErr := send(bgCtx, onUploadProgress); sendErr != nil {
+		sendCtx, cancel := context.WithTimeout(bgCtx, uploadTimeout)
+		defer cancel()
+		if sendErr := send(sendCtx, onUploadProgress); sendErr != nil {
 			h.Logger.Error("failed to send resulting media", slog.Any("error", sendErr))
 			_ = h.TG.SendMessage(bgCtx, chatID, "Failed to send file: "+html.EscapeString(sendErr.Error()))
 		}
@@ -463,20 +473,7 @@ func (h *ClipHandlers) newCallbacks(chatID int64, statusID int, isWidget bool, p
 				return h.TG.SendAlbum(ctx, chatID, items, caption, replyToMsgID)
 			})
 		},
-		OnError: func(errMsg string) {
-			if statusID < 0 {
-				return
-			}
-			if isWidget {
-				_ = h.TG.EditMessageWidgetData(context.Background(), &telego.EditMessageWidgetDataParams{
-					ChatID:    telegoutil.ID(chatID),
-					MessageID: statusID,
-					ChatData:  encodeProgressData("Error", 0, errMsg),
-				})
-				return
-			}
-			_ = h.TG.EditMessageText(context.Background(), chatID, statusID, errMsg)
-		},
+		OnError: func(errMsg string) { h.showStatusError(chatID, statusID, isWidget, errMsg) },
 	}
 }
 
