@@ -100,6 +100,15 @@ func (p *Provider) Bool(ctx context.Context, k Key) bool {
 	return IsTruthy(p.Value(ctx, k))
 }
 
+// AdminID returns the learned Telegram user ID of the configured admin, or 0 while it is unknown.
+func (p *Provider) AdminID(ctx context.Context, username string) int64 {
+	if owner := p.Value(ctx, AdminChatOwner); owner == "" || !strings.EqualFold(owner, username) {
+		return 0
+	}
+	id, _ := strconv.ParseInt(p.Value(ctx, AdminChatID), 10, 64)
+	return id
+}
+
 // IsTruthy reports whether s is a truthy string ("1", "true", "yes", "on").
 func IsTruthy(s string) bool {
 	switch strings.ToLower(strings.TrimSpace(s)) {

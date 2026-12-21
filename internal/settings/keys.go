@@ -68,6 +68,7 @@ var (
 	TGFileLimitMB            = intKey("TG_FILE_LIMIT_MB", 49, 1, 2048)
 	ClipMaxDurationSeconds   = intKey("CLIP_MAX_DURATION_SECONDS", 300, 5, 3600)
 	ClipMaxDurationHQSeconds = intKey("CLIP_MAX_DURATION_HQ_SECONDS", 30, 5, 600)
+	ClipMaxIntervals         = intKey("CLIP_MAX_INTERVALS", 5, 1, 50)
 	YTDLPProxy               = Key{Name: "YTDLP_PROXY"}
 	YTDLPCDNStrategy         = Key{Name: "YTDLP_CDN_STRATEGY", Def: "fallback_first", Validate: oneOf("fallback_first", "primary_first", "off")}
 	YTDLPSocketTimeout       = intKey("YTDLP_SOCKET_TIMEOUT", 10, 3, 60)
@@ -97,14 +98,15 @@ var (
 
 // Keys read through the Provider but not edited in the settings panel.
 var (
-	BotToken      = Key{Name: "BOT_TOKEN"}
-	AdminUsername = Key{Name: "ADMIN_USERNAME"}
-	AdminChatID   = Key{Name: "ADMIN_CHAT_ID"} // learned from the admin's first private message
+	BotToken       = Key{Name: "BOT_TOKEN"}
+	AdminUsername  = Key{Name: "ADMIN_USERNAME"}
+	AdminChatID    = Key{Name: "ADMIN_CHAT_ID"}    // learned from the admin's first private message
+	AdminChatOwner = Key{Name: "ADMIN_CHAT_OWNER"} // ADMIN_USERNAME for which ADMIN_CHAT_ID was learned
 )
 
 // Editable lists the keys managed by the web settings panel, in display order.
 var Editable = []Key{
-	DownloadConcurrency, DownloadRetentionHours, TGFileLimitMB, ClipMaxDurationSeconds, ClipMaxDurationHQSeconds,
+	DownloadConcurrency, DownloadRetentionHours, TGFileLimitMB, ClipMaxDurationSeconds, ClipMaxDurationHQSeconds, ClipMaxIntervals,
 	YTDLPProxy, YTDLPCDNStrategy, YTDLPSocketTimeout, YTDLPRetries, ClipCRF, SubsCRF, ClipPreset, ClipAudioBitrate, ClipDeleteStatus,
 	TranslationTimeout, SubsYouTubeOnly, SubsSourcePrefRU, TranslationPrompt, GeminiAPIKey, GeminiModel,
 	GrokEnabled, GrokRateLimit, GrokMaxChars, GrokPrompt, GrokRetellPrompt, GrokOpinionPrompt,

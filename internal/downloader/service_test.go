@@ -80,6 +80,11 @@ func TestFriendlyError(t *testing.T) {
 			want: "YouTube requires authentication from this server. Add youtube.com cookies in the web panel and try again.",
 		},
 		{
+			name: "bot check, curly apostrophe",
+			raw:  "ERROR: [youtube] abc: Sign in to confirm you’re not a bot. Use --cookies",
+			want: "YouTube requires authentication from this server. Add youtube.com cookies in the web panel and try again.",
+		},
+		{
 			name: "no js runtime",
 			raw:  "WARNING: No supported JavaScript runtime could be found. Only deno is enabled by default",
 			want: "No JavaScript runtime (deno/node) available for yt-dlp. Rebuild the image: docker compose build.",

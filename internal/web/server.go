@@ -39,6 +39,9 @@ type Deps struct {
 	Scraper    *scraper.Fetcher
 }
 
+// maxBodyBytes bounds a request body; the largest legitimate ones are cookies.txt and artist imports.
+const maxBodyBytes = 5 << 20
+
 type Server struct {
 	Deps
 	server *http.Server
@@ -84,7 +87,9 @@ func NewServer(port string, logger *slog.Logger, deps Deps) *Server {
 
 	s.server = &http.Server{
 		Addr:    ":" + port,
-		Handler: mux,
+		Handler: http.MaxBytesHandler(mux, maxBodyBytes),
+		// No WriteTimeout: /api/parse answers only after a scrape of up to 10 minutes.
+		ReadHeaderTimeout: 10 * time.Second,
 	}
 	return s
 }
@@ -235,12 +240,17 @@ func (s *Server) runParser(w http.ResponseWriter, r *http.Request) {
 	}
 
 	month := strings.ToLower(strings.TrimSpace(req.Month))
+	wholeYear := month == "" || month == "all" || month == "year"
+	if !wholeYear && model.MonthNumber(month) == 0 {
+		http.Error(w, "month must be a full English name or \"all\"", http.StatusBadRequest)
+		return
+	}
 
 	var (
 		found int
 		err   error
 	)
-	if month == "" || month == "all" || month == "year" {
+	if wholeYear {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 		defer cancel()
 		found, err = s.ReleaseSvc.ParseReleasesForYear(ctx, strconv.Itoa(year))
@@ -248,6 +258,10 @@ func (s *Server) runParser(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 		defer cancel()
 		found, err = s.ReleaseSvc.ParseReleasesForMonth(ctx, fmt.Sprintf("%s-%d", month, year))
+	}
+	if errors.Is(err, service.ErrParseRunning) {
+		http.Error(w, err.Error(), http.StatusConflict)
+		return
 	}
 	if err != nil {
 		s.logger.Warn("Parser failed", slog.String("month", month), slog.Int("year", year), slog.Any("error", err))
@@ -268,7 +282,7 @@ func (s *Server) getStats(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, err)
 		return
 	}
-	releases, err := s.Releases.GetAll(r.Context())
+	releases, err := s.Releases.GetTotalCount(r.Context())
 	if err != nil {
 		s.fail(w, err)
 		return
@@ -299,7 +313,7 @@ func (s *Server) getStats(w http.ResponseWriter, r *http.Request) {
 		"warnings":          s.warnings(r.Context(), cookies),
 		"artists":           len(artists),
 		"active_artists":    activeArtists,
-		"releases":          len(releases),
+		"releases":          releases,
 		"cookies":           len(cookies),
 		"storage_formatted": storageFormatted,
 		"storage_files":     storageFiles,
