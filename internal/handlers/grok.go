@@ -74,7 +74,7 @@ func (h *GrokHandlers) Run(ctx context.Context, message *telego.Message, mode Gr
 		return
 	}
 
-	if !h.IsAdmin(message.From) {
+	if !h.IsAdmin(ctx, message.From) {
 		rateLimit := h.Services.Settings.Int(ctx, settings.GrokRateLimit)
 
 		userID := int64(0)

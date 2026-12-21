@@ -53,11 +53,12 @@ func (c retryCaller) Call(ctx context.Context, url string, data *telegoapi.Reque
 	return c.next.Call(ctx, url, data)
 }
 
-func NewClient(botToken string, logger *slog.Logger) (*Client, error) {
-	bot, err := telego.NewBot(botToken,
+// NewClient creates the bot client; opts override the defaults, e.g. the API server in tests.
+func NewClient(botToken string, logger *slog.Logger, opts ...telego.BotOption) (*Client, error) {
+	bot, err := telego.NewBot(botToken, append([]telego.BotOption{
 		telego.WithAPICaller(retryCaller{next: telegoapi.DefaultFastHTTPCaller, log: logger}),
 		telego.WithLogger(slogLogger{l: logger}),
-	)
+	}, opts...)...)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create bot API: %w", err)
 	}
