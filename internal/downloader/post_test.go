@@ -3,8 +3,6 @@ package downloader
 import (
 	"context"
 	"encoding/json"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
@@ -13,71 +11,39 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestTweetTokenMatchesEmbedWidget(t *testing.T) {
-	// Expected values come from node: ((Number(id)/1e15)*Math.PI).toString(36).replace(/(0+|\.)/g, '').
-	cases := map[string]string{
-		"2112165463400808469": "54bkaasmqc8",
-		"2112208058835406856": "54bp3q6ni6u",
-		"20":                  "6dq1a2xwd93",
-		"1234567890123456789": "2zqic77uqyk",
-		"1585341984679469056": "3uchycv2wqc",
-	}
-	for id, want := range cases {
-		require.Equal(t, want, tweetToken(id), "token for %s", id)
-	}
-}
-
-func TestFetchTweetParsesMediaAndText(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		require.Equal(t, "42", r.URL.Query().Get("id"))
-		_, _ = w.Write([]byte(`{
-			"text": "hi #tag see https://t.co/link https://t.co/media",
-			"entities": {
-				"urls": [{"url": "https://t.co/link", "expanded_url": "https://example.com"}],
-				"media": [{"url": "https://t.co/media"}]
-			},
-			"mediaDetails": [
-				{"type": "photo", "media_url_https": "https://pbs.twimg.com/media/A.jpg"},
-				{"type": "video", "video_info": {"duration_millis": 10000, "variants": [
+func TestFindTweet(t *testing.T) {
+	raw := []byte(`{"data": {"entries": [{"tweet_results": {"result": {"__typename": "TweetWithVisibilityResults", "tweet": {
+		"rest_id": "42",
+		"quoted_status_result": {"result": {"rest_id": "41", "legacy": {"full_text": "quoted"}}},
+		"legacy": {
+			"full_text": "Q&amp;A #tag see https://t.co/link https://t.co/media",
+			"entities": {"urls": [{"url": "https://t.co/link", "expanded_url": "https://example.com"}]},
+			"extended_entities": {"media": [
+				{"type": "photo", "url": "https://t.co/media", "media_url_https": "https://pbs.twimg.com/media/A.jpg"},
+				{"type": "video", "url": "https://t.co/media", "video_info": {"duration_millis": 10000, "variants": [
 					{"content_type": "application/x-mpegURL", "url": "https://v/pl.m3u8"},
 					{"content_type": "video/mp4", "bitrate": 832000, "url": "https://v/540.mp4"},
 					{"content_type": "video/mp4", "bitrate": 8768000, "url": "https://v/1080.mp4"}
 				]}}
-			]
-		}`))
-	}))
-	defer srv.Close()
-	old := tweetAPI
-	tweetAPI = srv.URL
-	defer func() { tweetAPI = old }()
+			]}
+		}
+	}}}}]}}`)
 
-	src, err := fetchTweet(context.Background(), "42", 49<<20)
-	require.NoError(t, err)
-	require.Equal(t, "hi #tag see https://example.com", src.text)
+	tw := findTweet(raw, "42")
+	require.NotNil(t, tw)
+	src := tw.source(49 << 20)
+	require.Equal(t, "Q&A #tag see https://example.com", src.text)
 	require.Equal(t, []postItem{
 		{url: "https://pbs.twimg.com/media/A.jpg?name=orig"},
 		{video: true, url: "https://v/1080.mp4"},
 	}, src.items)
 
 	// 10s at 8.7 Mbit/s is ~11 MB: a 5 MB budget must fall back to the 540p variant.
-	src, err = fetchTweet(context.Background(), "42", 5<<20)
-	require.NoError(t, err)
-	require.Equal(t, "https://v/540.mp4", src.items[1].url)
-}
+	require.Equal(t, "https://v/540.mp4", tw.source(5 << 20).items[1].url)
 
-func TestFetchTweetTombstone(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte(`{"__typename":"TweetTombstone","tombstone":{"text":{"text":"This Post was deleted by the Post author. Learn more"}}}`))
-	}))
-	defer srv.Close()
-	old := tweetAPI
-	tweetAPI = srv.URL
-	defer func() { tweetAPI = old }()
-
-	_, err := fetchTweet(context.Background(), "42", 49<<20)
-	require.ErrorContains(t, err, "not available for download")
-	require.ErrorContains(t, err, "sensitive/18+")
-	require.ErrorContains(t, err, "This Post was deleted by the Post author")
+	require.Equal(t, "quoted", findTweet(raw, "41").source(1).text)
+	require.Nil(t, findTweet(raw, "43"))
+	require.Nil(t, findTweet([]byte("<html>"), "42"))
 }
 
 func TestTextHashtags(t *testing.T) {
