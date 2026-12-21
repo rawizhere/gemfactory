@@ -257,7 +257,7 @@ func (s *Service) fetchTweet(ctx context.Context, id, rawURL, cookieFile string)
 
 	// Without --use-extractors yt-dlp would also follow links found in the post.
 	args := append(s.baseYTDLPArgs(ctx, cookieFile), "--ignore-no-formats-error", "--write-pages", "--use-extractors", "twitter", "-J", "--", rawURL)
-	cmd := exec.CommandContext(ctx, bin, args...)
+	cmd := command(ctx, bin, args...)
 	cmd.Dir = dir
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
