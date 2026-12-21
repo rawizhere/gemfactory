@@ -263,10 +263,17 @@ const (
 	StageUpload    = "upload"
 )
 
+// jobTimeout bounds the work of one job.
+const jobTimeout = time.Hour
+
 func (s *Service) run(ctx context.Context, job *Job) {
 	s.reportStage(job, StageQueued, "")
 	s.acquireSlot()
 	defer s.releaseSlot()
+
+	// Starts after the queue wait, so a hung yt-dlp or ffmpeg cannot hold the slot forever.
+	ctx, cancel := context.WithTimeout(ctx, jobTimeout)
+	defer cancel()
 
 	if isPostJob(job.Request) {
 		s.runPost(ctx, job)
@@ -316,6 +323,12 @@ func (s *Service) run(ctx context.Context, job *Job) {
 				s.serveFromCache(job, clipPath, marker)
 				return
 			}
+		}
+	}
+	if full && job.Request.AudioOnly && !job.Request.Shorts {
+		if err := checkFullAudioLength(meta.Duration, s.telegramFileLimitBytes(ctx)); err != nil {
+			s.fail(job, err.Error())
+			return
 		}
 	}
 	progress := func(p ProgressUpdate) { s.reportProgress(job, p) }
@@ -748,6 +761,18 @@ func (s *Service) MaxSegmentDurationSeconds(ctx context.Context, hq bool) float6
 
 func (s *Service) telegramFileLimitBytes(ctx context.Context) int64 {
 	return int64(s.cfg.Int(ctx, settings.TGFileLimitMB)) << 20
+}
+
+// checkFullAudioLength rejects a full track that cannot fit the upload limit at ~190 kbps (libmp3lame -q:a 2).
+func checkFullAudioLength(durationSec float64, limitBytes int64) error {
+	if durationSec <= 0 {
+		return errors.New("video length is unknown (live stream?). Add start and end times")
+	}
+	maxSec := float64(limitBytes) * 8 / 190_000
+	if durationSec > maxSec {
+		return fmt.Errorf("video is too long for a full MP3 (%.0f s), maximum is %.0f seconds. Add start and end times", durationSec, maxSec)
+	}
+	return nil
 }
 
 func checkFileSize(path string, limitBytes int64) error {

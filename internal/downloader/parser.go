@@ -48,7 +48,12 @@ type ParsedCommand struct {
 }
 
 // ParseClipArgs parses telegram command arguments: URL, flags, optional language tag and timecode pairs.
-func ParseClipArgs(args []string) (*ParsedCommand, error) {
+func ParseClipArgs(args []string) (*ParsedCommand, error) { return parseArgs(args, false) }
+
+// ParseAudioArgs is ParseClipArgs for /mp3, where no timecodes means the full track.
+func ParseAudioArgs(args []string) (*ParsedCommand, error) { return parseArgs(args, true) }
+
+func parseArgs(args []string, allowFull bool) (*ParsedCommand, error) {
 	var (
 		url           string
 		lang          string
@@ -108,7 +113,7 @@ func ParseClipArgs(args []string) (*ParsedCommand, error) {
 	matches := timecodePattern.FindAllString(strings.Join(rest, " "), -1)
 
 	// Shorts and TikTok videos do not require timecodes (download whole video).
-	if len(matches) == 0 && shorts {
+	if len(matches) == 0 && (shorts || allowFull) {
 		return &ParsedCommand{
 			URL:       url,
 			Intervals: []TimeInterval{{Start: "", End: ""}},
@@ -118,7 +123,7 @@ func ParseClipArgs(args []string) (*ParsedCommand, error) {
 			Meta:      meta,
 			NoLLM:     noLLM,
 			NoDesc:    noDesc,
-			Shorts:    true,
+			Shorts:    shorts,
 		}, nil
 	}
 

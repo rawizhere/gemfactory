@@ -55,6 +55,17 @@ func NewReleaseService(repo model.ReleaseRepository, artistRepo model.ArtistRepo
 	}
 }
 
+// nearestYear picks the year for a month given without one: January in December is next year, December in January is last year.
+func nearestYear(month int, now time.Time) int {
+	switch {
+	case now.Month() == time.December && month == 1:
+		return now.Year() + 1
+	case now.Month() == time.January && month == 12:
+		return now.Year() - 1
+	}
+	return now.Year()
+}
+
 func (s *ReleaseService) GetReleasesForMonth(ctx context.Context, month string, femaleOnly, maleOnly bool) (string, error) {
 	month = strings.ToLower(month)
 
@@ -69,15 +80,8 @@ func (s *ReleaseService) GetReleasesForMonth(ctx context.Context, month string, 
 		}
 	}
 
-	if strings.ToLower(month) == "january" && time.Now().Month() == time.December {
-		nextYear := time.Now().AddDate(1, 0, 0).Year()
-		if year == 0 || year < nextYear {
-			year = nextYear
-		}
-	}
-
 	if year == 0 {
-		year = time.Now().Year()
+		year = nearestYear(model.MonthNumber(month), time.Now())
 	}
 
 	var gender string
@@ -302,7 +306,7 @@ func findExisting(existing []model.Release, release *model.Release) *model.Relea
 	return byDate(func(r *model.Release) bool {
 		return strings.EqualFold(r.AlbumName, release.AlbumName) ||
 			strings.EqualFold(r.Title, release.Title) ||
-			strings.EqualFold(r.TitleTrack, release.TitleTrack) ||
+			(release.TitleTrack != "" && strings.EqualFold(r.TitleTrack, release.TitleTrack)) ||
 			r.AlbumName == "" || release.AlbumName == ""
 	})
 }

@@ -73,3 +73,11 @@ func TestKeyCheck(t *testing.T) {
 	require.Empty(t, v)
 	require.Error(t, validateUserAgents("# only a comment\n"))
 }
+
+func TestIntZero(t *testing.T) {
+	t.Setenv("YTDLP_RETRIES", "0")
+	t.Setenv("DOWNLOAD_RETENTION_HOURS", "0")
+	var p *Provider
+	require.Equal(t, 0, p.Int(context.Background(), YTDLPRetries), "zero is in the allowed range")
+	require.Equal(t, 24, p.Int(context.Background(), DownloadRetentionHours), "zero is below the allowed range")
+}

@@ -290,3 +290,21 @@ func TestParseClipArgsRejectsOptionAsURL(t *testing.T) {
 		require.Error(t, err, arg)
 	}
 }
+
+func TestParseAudioArgsWithoutTimecodes(t *testing.T) {
+	const url = "https://youtu.be/AAAAAAAAAAA"
+	p, err := ParseAudioArgs([]string{url})
+	require.NoError(t, err)
+	require.Equal(t, []TimeInterval{{}}, p.Intervals)
+	require.False(t, p.Shorts)
+
+	_, err = ParseClipArgs([]string{url})
+	require.Error(t, err, "/clip still needs timecodes")
+}
+
+func TestCheckFullAudioLength(t *testing.T) {
+	const limit = 49 << 20
+	require.NoError(t, checkFullAudioLength(240, limit))
+	require.ErrorContains(t, checkFullAudioLength(3*3600, limit), "is too long")
+	require.Error(t, checkFullAudioLength(0, limit))
+}

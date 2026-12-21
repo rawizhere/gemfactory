@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -549,7 +548,7 @@ func (s *Service) downloadSubtitlesWithRetry(ctx context.Context, job *Job, lang
 
 	var lastErr error
 	for attempt := 1; attempt <= subtitleDownloadAttempts; attempt++ {
-		cmd := exec.CommandContext(ctx, bin, args...)
+		cmd := command(ctx, bin, args...)
 		out, runErr := cmd.CombinedOutput()
 		if runErr == nil {
 			return nil
@@ -872,7 +871,7 @@ func (s *Service) ExtractMetadata(ctx context.Context, url, videoID, cookieFile 
 		"--", url,
 	)
 
-	cmd := exec.CommandContext(ctx, bin, args...)
+	cmd := command(ctx, bin, args...)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return nil, fmt.Errorf("yt-dlp metadata extraction failed: %w: %s", err, truncate(string(out), 2000))
 	}

@@ -160,7 +160,11 @@ func (s *Service) download(ctx context.Context, o dlOpts) error {
 		return s.downloadWithFallbackCDN(ctx, o, err)
 	}
 	s.logger.Warn("download failed, retrying once", slog.String("url", o.req.URL), slog.Any("error", err))
-	time.Sleep(10 * time.Second)
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(10 * time.Second):
+	}
 	return s.downloadOnce(ctx, o)
 }
 
@@ -197,7 +201,7 @@ func (s *Service) downloadOnce(ctx context.Context, o dlOpts) error {
 		args = append(args, "-o", baseOut+".%(ext)s", "--", o.req.URL)
 	}
 
-	cmd := exec.CommandContext(ctx, bin, args...)
+	cmd := command(ctx, bin, args...)
 	s.logger.Info("yt-dlp download starting",
 		slog.String("url", o.req.URL),
 		slog.Bool("sections", expectedMs > 0),
@@ -445,7 +449,7 @@ func updateToNightly(parent context.Context) {
 	}
 	ctx, cancel := context.WithTimeout(parent, 5*time.Minute)
 	defer cancel()
-	_, _ = exec.CommandContext(ctx, path, "--update-to", "nightly").CombinedOutput()
+	_, _ = command(ctx, path, "--update-to", "nightly").CombinedOutput()
 }
 
 // subtitleStyle burns subs in Lato with a translucent outline box; needs libass + Lato on the host.
@@ -486,7 +490,7 @@ func runFFmpeg(ctx context.Context, args []string, expectedMs float64, stage, de
 	if track {
 		args = append([]string{"-progress", "pipe:1", "-nostats"}, args...)
 	}
-	cmd := exec.CommandContext(ctx, bin, args...)
+	cmd := command(ctx, bin, args...)
 	var stderr strings.Builder
 	cmd.Stderr = &stderr
 	stdout, err := cmd.StdoutPipe()
