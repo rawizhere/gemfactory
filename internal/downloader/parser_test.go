@@ -40,7 +40,7 @@ func TestParseClipArgsSecondsMsAndFlags(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.True(t, p.HQ, "flags not parsed: %+v", p)
-	require.True(t, p.Meta, "flags not parsed: %+v", p)
+	require.Empty(t, p.SubsLang, "meta is an ignored flag, not a language")
 	require.Equal(t, "855.44", p.Intervals[0].Start, "intervals = %+v", p.Intervals)
 	require.Equal(t, "872.40", p.Intervals[0].End, "intervals = %+v", p.Intervals)
 }

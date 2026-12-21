@@ -165,13 +165,13 @@ func (h *AdminHandlers) Export(ctx context.Context, message *telego.Message) {
 		return
 	}
 
-	response, err := h.Services.Artist.Export(ctx)
+	list, err := h.Services.Artist.All(ctx)
 	if err != nil {
 		h.HandleError(ctx, message.Chat.ID, err, "Export error")
 		return
 	}
 
-	_ = h.TG.SendMessage(ctx, message.Chat.ID, response)
+	_ = h.TG.SendMessage(ctx, message.Chat.ID, list.HTML())
 }
 
 func (h *AdminHandlers) parseArtistList(input string) []string {

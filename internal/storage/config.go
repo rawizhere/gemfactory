@@ -16,10 +16,6 @@ func NewConfigRepository(db *bun.DB) model.ConfigRepository {
 	return &ConfigRepository{db: db}
 }
 
-func (r *ConfigRepository) Get(ctx context.Context, key string) (*model.Config, error) {
-	return one(ctx, r.db.NewSelect().Where("key = ?", key), new(model.Config), "config")
-}
-
 func (r *ConfigRepository) GetAll(ctx context.Context) ([]model.Config, error) {
 	var configs []model.Config
 

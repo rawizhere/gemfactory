@@ -69,10 +69,7 @@ func NewServer(port string, logger *slog.Logger, deps Deps) *Server {
 	mux.HandleFunc("POST /api/releases/delete", s.deleteReleases)
 	mux.HandleFunc("GET /api/settings", s.getSettings)
 	mux.HandleFunc("POST /api/settings", s.updateSettings)
-	mux.HandleFunc("GET /api/config", s.listConfig)
-	mux.HandleFunc("PUT /api/config/{key}", s.updateConfig)
 	mux.HandleFunc("GET /api/cookies", s.listCookies)
-	mux.HandleFunc("GET /api/cookies/{domain}", s.getCookie)
 	mux.HandleFunc("PUT /api/cookies/{domain}", s.upsertCookie)
 	mux.HandleFunc("DELETE /api/cookies/{domain}", s.deleteCookie)
 	mux.HandleFunc("GET /api/downloads/storage", s.getStorageUsage)
@@ -498,79 +495,6 @@ func (s *Server) deleteReleases(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, map[string]int{"deleted": n})
-}
-
-func (s *Server) listConfig(w http.ResponseWriter, r *http.Request) {
-	rows, err := s.Settings.All(r.Context())
-	if err != nil {
-		s.fail(w, err)
-		return
-	}
-
-	type entry struct {
-		Source      string `json:"source"`
-		Key         string `json:"key"`
-		Value       string `json:"value"`
-		Description string `json:"description"`
-		Editable    bool   `json:"editable"`
-	}
-
-	out := []entry{}
-	for _, c := range rows {
-		if _, ok := settings.Lookup(c.Key); ok {
-			continue
-		}
-		value, editable := c.Value, !isSensitive(c.Key)
-		if !editable {
-			value = "•••"
-		}
-		out = append(out, entry{Source: "db", Key: c.Key, Value: value, Description: c.Description, Editable: editable})
-	}
-
-	if s.AppCfg != nil {
-		out = append(out,
-			entry{Source: "env", Key: "WEB_PORT", Value: s.AppCfg.WebPort, Description: "Web UI HTTP server port"},
-			entry{Source: "env", Key: "APP_DATA_DIR", Value: s.AppCfg.AppDataDir, Description: "Runtime data directory path"},
-		)
-	}
-
-	writeJSON(w, out)
-}
-
-func (s *Server) updateConfig(w http.ResponseWriter, r *http.Request) {
-	key := r.PathValue("key")
-	if key == "" {
-		http.Error(w, "invalid key", http.StatusBadRequest)
-		return
-	}
-	if isSensitive(key) {
-		http.Error(w, "sensitive keys cannot be edited here", http.StatusForbidden)
-		return
-	}
-	if _, ok := settings.Lookup(key); ok {
-		// Registered settings go through /api/settings for validation and runtime apply.
-		http.Error(w, key+" is managed in the settings sections", http.StatusBadRequest)
-		return
-	}
-
-	var req struct {
-		Value string `json:"value"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, "invalid request body", http.StatusBadRequest)
-		return
-	}
-	if err := s.Settings.Set(r.Context(), key, req.Value); err != nil {
-		s.fail(w, err)
-		return
-	}
-	w.WriteHeader(http.StatusNoContent)
-}
-
-// isSensitive reports whether a config key holds a credential that the panel must not show or edit.
-func isSensitive(key string) bool {
-	key = strings.ToUpper(key)
-	return strings.Contains(key, "TOKEN") || strings.Contains(key, "PASSWORD") || strings.Contains(key, "SECRET")
 }
 
 func parseGender(w http.ResponseWriter, raw string) (model.Gender, bool) {

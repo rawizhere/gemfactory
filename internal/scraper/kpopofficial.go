@@ -68,12 +68,7 @@ func (f *Fetcher) parseRESTWindow(ctx context.Context, after, before time.Time, 
 			continue
 		}
 
-		rels, _, parseErr := f.parseEventPageFromDoc(doc, post.Link)
-		if parseErr != nil {
-			continue
-		}
-
-		for _, r := range rels {
+		for _, r := range parseEventPageFromDoc(doc, post.Link) {
 			if month != "" {
 				if !releaseInMonth(r.Date, month, year) {
 					continue
@@ -102,7 +97,7 @@ type eventRaw struct {
 	IsMain bool
 }
 
-func (f *Fetcher) parseEventPageFromDoc(doc *goquery.Document, url string) ([]*Release, []string, error) {
+func parseEventPageFromDoc(doc *goquery.Document, url string) []*Release {
 	pageTitle := strings.TrimSpace(doc.Find("h1.entry-title, .post-title, h1").First().Text())
 	defaultArtist, defaultAlbum := splitTitle(pageTitle)
 
@@ -111,7 +106,6 @@ func (f *Fetcher) parseEventPageFromDoc(doc *goquery.Document, url string) ([]*R
 	metaAlbum = defaultAlbum
 
 	var events []eventRaw
-	var subLinks []string
 
 	// GreenShift layout pairs a gspb_text key with a gspb_meta_value in a sibling container.
 	var gspbDate, gspbPre string
@@ -193,16 +187,6 @@ func (f *Fetcher) parseEventPageFromDoc(doc *goquery.Document, url string) ([]*R
 			}
 		})
 		val := cleanCellText(valCell.Text())
-
-		cells.Eq(1).Find("a").Each(func(j int, tag *goquery.Selection) {
-			href, _ := tag.Attr("href")
-			if strings.Contains(href, "/album/") {
-				if strings.HasPrefix(href, "/") {
-					href = "https://kpopofficial.com" + href
-				}
-				subLinks = append(subLinks, cleanAlbumURL(href))
-			}
-		})
 
 		switch lowKey {
 		case "artist":
@@ -329,20 +313,7 @@ func (f *Fetcher) parseEventPageFromDoc(doc *goquery.Document, url string) ([]*R
 		}
 	}
 
-	doc.Find(".entry-content a, .post a, .post-inner a, .wp-block-post-template a, .gspbgrid_item_link").Each(func(j int, tag *goquery.Selection) {
-		href, _ := tag.Attr("href")
-		if strings.Contains(href, "/album/") {
-			href = cleanAlbumURL(href)
-			if strings.HasPrefix(href, "/") {
-				href = "https://kpopofficial.com" + href
-			}
-			if normalizeURL(href) != normalizeURL(url) {
-				subLinks = append(subLinks, href)
-			}
-		}
-	})
-
-	return releases, uniqueStrings(subLinks), nil
+	return releases
 }
 
 func releaseInMonth(d time.Time, month, year string) bool {
@@ -370,32 +341,6 @@ func releaseInYear(d time.Time, year string) bool {
 		return d.Year() == y
 	}
 	return true
-}
-
-func normalizeURL(u string) string {
-	u = cleanAlbumURL(u)
-	u = strings.TrimSuffix(u, "/")
-	return strings.ToLower(u)
-}
-
-func cleanAlbumURL(u string) string {
-	if idx := strings.IndexAny(u, "?#"); idx != -1 {
-		u = u[:idx]
-	}
-	return u
-}
-
-func uniqueStrings(in []string) []string {
-	m := make(map[string]bool)
-	var out []string
-	for _, s := range in {
-		normalized := normalizeURL(s)
-		if !m[normalized] {
-			m[normalized] = true
-			out = append(out, s)
-		}
-	}
-	return out
 }
 
 // cleanCellText drops link leftovers like empty parens and collapses whitespace.
