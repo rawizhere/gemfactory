@@ -823,6 +823,10 @@ func FriendlyError(raw string) string {
 	case strings.Contains(raw, "The page needs to be reloaded"):
 		return "Cookies expired or revoked by YouTube. Export fresh cookies and update them in the web panel."
 
+	case strings.Contains(raw, "NSFW tweet requires authentication"),
+		strings.Contains(raw, "protected tweet"):
+		return "X shows this post only to signed-in users. Add x.com cookies in the web panel and try again."
+
 	case strings.Contains(raw, "Private video"),
 		strings.Contains(raw, "members-only"),
 		strings.Contains(raw, "Join this channel"):
@@ -835,6 +839,9 @@ func FriendlyError(raw string) string {
 	case strings.Contains(raw, "Too Many Requests"),
 		strings.Contains(raw, "HTTP 429"):
 		return "YouTube rate limit reached. Please try again later."
+
+	case isGooglevideoNetworkError(errors.New(raw)):
+		return "YouTube's video server did not respond. Please try again later."
 
 	default:
 		return "Error: " + format.Truncate(strings.TrimSpace(raw), 300, "...")
