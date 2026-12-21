@@ -31,7 +31,8 @@ func isGooglevideoNetworkError(err error) bool {
 	}
 	return strings.Contains(msg, "timed out") ||
 		strings.Contains(msg, "timeout") ||
-		strings.Contains(msg, "connection")
+		strings.Contains(msg, "connection") ||
+		strings.Contains(msg, "end of file")
 }
 
 // parseGooglevideoHost splits a host like "rr4---sn-jvhnu5g-n8vr.googlevideo.com"
@@ -52,6 +53,14 @@ func parseGooglevideoHost(host string) (prefix, cdn, suffix string, ok bool) {
 		return "", "", "", false
 	}
 	return prefix, cdn, domain, true
+}
+
+// fallbackHost is the host of u's file on another CDN; its server number is in "fvip" and differs from the primary's.
+func fallbackHost(u *url.URL, prefix, cdn, suffix string) string {
+	if fvip := u.Query().Get("fvip"); fvip != "" {
+		prefix = strings.TrimRight(prefix, "0123456789-") + fvip + "---"
+	}
+	return prefix + cdn + suffix
 }
 
 // extractFallbackCDNs collects alternative CDN names from the "mn" query parameter of googlevideo format URLs.
@@ -88,7 +97,7 @@ func extractFallbackCDNs(rawJSON []byte) []cdnCandidate {
 			seen[cdn] = struct{}{}
 			out = append(out, cdnCandidate{
 				cdn:      cdn,
-				probeURL: "https://" + prefix + cdn + suffix + "/generate_204",
+				probeURL: "https://" + fallbackHost(u, prefix, cdn, suffix) + "/generate_204",
 			})
 		}
 	}
@@ -138,7 +147,7 @@ func rewriteInfoJSONCDN(rawJSON []byte, targetCDN string) ([]byte, int, error) {
 		if !slices.Contains(strings.Split(mn, ","), targetCDN) {
 			return rawURL
 		}
-		u.Host = prefix + targetCDN + suffix
+		u.Host = fallbackHost(u, prefix, targetCDN, suffix)
 		replaced++
 		return u.String()
 	}
