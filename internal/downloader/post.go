@@ -367,7 +367,7 @@ func (s *Service) fetchInstagramPost(ctx context.Context, rawURL, cookieFile str
 	if err != nil {
 		return nil, err
 	}
-	args := append(s.baseYTDLPArgs(ctx, cookieFile), "--ignore-no-formats-error", "-J", rawURL)
+	args := append(s.baseYTDLPArgs(ctx, cookieFile), "--ignore-no-formats-error", "-J", "--", rawURL)
 	cmd := exec.CommandContext(ctx, bin, args...)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr

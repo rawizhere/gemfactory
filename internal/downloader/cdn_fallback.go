@@ -205,7 +205,7 @@ func (s *Service) fetchInfoJSON(ctx context.Context, o dlOpts) ([]byte, error) {
 	if o.fallback {
 		args = append(args, fallbackFetchArgs()...)
 	}
-	args = append(args, o.req.URL)
+	args = append(args, "--", o.req.URL)
 	out, err := exec.CommandContext(ctx, bin, args...).Output()
 	if err != nil {
 		return nil, fmt.Errorf("yt-dlp -J failed: %w", err)
