@@ -16,15 +16,11 @@ import (
 // timecodePattern matches "SS(.ms)", "MM:SS(.ms)" and "HH:MM:SS(.ms)" tokens.
 var timecodePattern = regexp.MustCompile(`\b(?:\d{1,2}:)?(?:\d{1,2}:)?\d+(?:\.\d+)?\b`)
 
-// langPattern matches BCP-47-ish language tags like en, ru, en-US, ko.
 // IsValidLangTag reports whether s is a well-formed BCP-47 language tag.
 func IsValidLangTag(s string) bool {
 	tag, err := language.Parse(s)
 	return err == nil && !tag.IsRoot()
 }
-
-// commandFlags are stripped from arguments before interval extraction.
-var commandFlags = map[string]bool{"hq": true, "meta": true, "nollm": true, "nodesc": true}
 
 // TimeInterval is a raw start/end timecode pair as provided by the user.
 type TimeInterval struct {
@@ -39,7 +35,6 @@ type ParsedCommand struct {
 	SubsLang  string // empty when not requested
 	Quality   string // e.g. "720p"
 	HQ        bool
-	Meta      bool
 	NoLLM     bool // translate subs via YouTube auto-translate only
 	NoDesc    bool // send the result without a caption
 	GIF       bool
@@ -54,21 +49,15 @@ func ParseClipArgs(args []string) (*ParsedCommand, error) { return parseArgs(arg
 func ParseAudioArgs(args []string) (*ParsedCommand, error) { return parseArgs(args, true) }
 
 func parseArgs(args []string, allowFull bool) (*ParsedCommand, error) {
-	var (
-		url           string
-		lang          string
-		quality       string
-		hq, meta      bool
-		noLLM, noDesc bool
-		rest          []string
-	)
+	p := &ParsedCommand{}
+	var rest []string
 
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
 		switch {
 		case strings.HasPrefix(arg, "http://") || strings.HasPrefix(arg, "https://"):
-			if url == "" {
-				url = arg
+			if p.URL == "" {
+				p.URL = arg
 			}
 		case strings.Contains(arg, "http"):
 			// Other URL-like tokens (link previews, "--opt=http...") never reach yt-dlp.
@@ -76,62 +65,45 @@ func parseArgs(args []string, allowFull bool) (*ParsedCommand, error) {
 			if i+1 < len(args) {
 				next := strings.TrimSpace(args[i+1])
 				if next == "720" || next == "720p" || next == "1080" || next == "1080p" {
-					quality = next
+					p.Quality = next
 					i++
 					continue
 				}
 			}
 			rest = append(rest, arg)
 		case arg == "720p" || arg == "-720p" || arg == "720" || arg == "-720":
-			quality = "720p"
-		case commandFlags[arg]:
-			switch arg {
-			case "hq":
-				hq = true
-			case "meta":
-				meta = true
-			case "nollm":
-				noLLM = true
-			case "nodesc":
-				noDesc = true
-			}
-		case lang == "" && IsValidLangTag(arg):
-			lang = arg
+			p.Quality = "720p"
+		case arg == "hq":
+			p.HQ = true
+		case arg == "nollm":
+			p.NoLLM = true
+		case arg == "nodesc":
+			p.NoDesc = true
+		case arg == "meta":
+			// Accepted and ignored: old messages still carry this flag.
+		case p.SubsLang == "" && IsValidLangTag(arg):
+			p.SubsLang = arg
 		default:
 			rest = append(rest, arg)
 		}
 	}
 
-	if url == "" {
+	if p.URL == "" {
 		return nil, fmt.Errorf("no video URL found")
 	}
-	if lang != "" && !IsValidLangTag(lang) {
-		return nil, fmt.Errorf("invalid subtitle language %q", lang)
-	}
 
-	shorts := IsDirectDownloadURL(url)
 	matches := timecodePattern.FindAllString(strings.Join(rest, " "), -1)
-
-	// Shorts and TikTok videos do not require timecodes (download whole video).
-	if len(matches) == 0 && (shorts || allowFull) {
-		return &ParsedCommand{
-			URL:       url,
-			Intervals: []TimeInterval{{Start: "", End: ""}},
-			SubsLang:  lang,
-			Quality:   quality,
-			HQ:        hq,
-			Meta:      meta,
-			NoLLM:     noLLM,
-			NoDesc:    noDesc,
-			Shorts:    shorts,
-		}, nil
+	// Shorts, posts and TikTok videos do not require timecodes (download whole video).
+	if whole := IsDirectDownloadURL(p.URL); len(matches) == 0 && (whole || allowFull) {
+		p.Shorts = whole
+		p.Intervals = []TimeInterval{{}}
+		return p, nil
 	}
 
 	if len(matches) == 0 || len(matches)%2 != 0 {
 		return nil, fmt.Errorf("no time intervals found; provide start/end pairs, e.g. 0:26 0:32")
 	}
 
-	intervals := make([]TimeInterval, 0, len(matches)/2)
 	for i := 0; i < len(matches); i += 2 {
 		startMs, err := ParseTimecode(matches[i])
 		if err != nil {
@@ -144,20 +116,10 @@ func parseArgs(args []string, allowFull bool) (*ParsedCommand, error) {
 		if endMs <= startMs {
 			return nil, fmt.Errorf("invalid interval %s-%s: end time must be after start time", matches[i], matches[i+1])
 		}
-		intervals = append(intervals, TimeInterval{Start: matches[i], End: matches[i+1]})
+		p.Intervals = append(p.Intervals, TimeInterval{Start: matches[i], End: matches[i+1]})
 	}
 
-	return &ParsedCommand{
-		URL:       url,
-		Intervals: intervals,
-		SubsLang:  lang,
-		Quality:   quality,
-		HQ:        hq,
-		Meta:      meta,
-		NoLLM:     noLLM,
-		NoDesc:    noDesc,
-		Shorts:    false,
-	}, nil
+	return p, nil
 }
 
 func ParseTimecode(s string) (float64, error) {

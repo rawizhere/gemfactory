@@ -17,8 +17,7 @@ import (
 type Provider struct {
 	repo model.ConfigRepository
 	mu   sync.Mutex
-	rows []model.Config    // nil until loaded
-	vals map[string]string // key -> trimmed value
+	vals map[string]string // key -> trimmed value; nil until loaded
 }
 
 func New(repo model.ConfigRepository) *Provider {
@@ -27,23 +26,23 @@ func New(repo model.ConfigRepository) *Provider {
 
 // load returns the cached values, reading the table on first use or after Invalidate.
 // A failed read is not cached, so the next call retries.
-func (p *Provider) load(ctx context.Context) ([]model.Config, map[string]string, error) {
+func (p *Provider) load(ctx context.Context) map[string]string {
 	if p == nil || p.repo == nil {
-		return nil, nil, nil
+		return nil
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.vals == nil {
 		rows, err := p.repo.GetAll(ctx)
 		if err != nil {
-			return nil, nil, err
+			return nil
 		}
-		p.rows, p.vals = rows, make(map[string]string, len(rows))
+		p.vals = make(map[string]string, len(rows))
 		for _, c := range rows {
 			p.vals[c.Key] = strings.TrimSpace(c.Value)
 		}
 	}
-	return p.rows, p.vals, nil
+	return p.vals
 }
 
 // Invalidate drops the cached table; the next read reloads it.
@@ -52,7 +51,7 @@ func (p *Provider) Invalidate() {
 		return
 	}
 	p.mu.Lock()
-	p.rows, p.vals = nil, nil
+	p.vals = nil
 	p.mu.Unlock()
 }
 
@@ -63,16 +62,10 @@ func (p *Provider) Set(ctx context.Context, name, value string) error {
 	return err
 }
 
-// All returns every stored config row, ordered as the repository returns them.
-func (p *Provider) All(ctx context.Context) ([]model.Config, error) {
-	rows, _, err := p.load(ctx)
-	return rows, err
-}
-
 // Resolve returns the effective value of k and its source: "db", "env" or "default".
 func (p *Provider) Resolve(ctx context.Context, k Key) (value, source string) {
-	if _, vals, _ := p.load(ctx); vals[k.Name] != "" {
-		return vals[k.Name], "db"
+	if v := p.load(ctx)[k.Name]; v != "" {
+		return v, "db"
 	}
 	if env := strings.TrimSpace(os.Getenv(k.Name)); env != "" {
 		return env, "env"

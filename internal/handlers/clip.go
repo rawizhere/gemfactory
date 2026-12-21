@@ -142,12 +142,6 @@ func (h *ClipHandlers) Help(ctx context.Context, message *telego.Message) {
 }
 
 func (h *ClipHandlers) maxSeconds(ctx context.Context, hq bool) float64 {
-	if h.downloads == nil {
-		if hq {
-			return 30
-		}
-		return 300
-	}
 	return h.downloads.MaxSegmentDurationSeconds(ctx, hq)
 }
 
@@ -652,7 +646,7 @@ func (h *ClipHandlers) shouldDeleteStatus(ctx context.Context) bool {
 }
 
 func (h *ClipHandlers) boolSetting(ctx context.Context, key settings.Key) bool {
-	return h.Services != nil && h.Services.Settings != nil && h.Services.Settings.Bool(ctx, key)
+	return h.Services.Settings.Bool(ctx, key)
 }
 
 func (h *ClipHandlers) sendClipWidget(ctx context.Context, chatID int64, rawURL string, replyToMsgID int) bool {
@@ -680,7 +674,7 @@ func (h *ClipHandlers) sendClipWidget(ctx context.Context, chatID int64, rawURL 
 	if h.clipWidgets == nil {
 		h.clipWidgets = make(map[[2]int64]pendingClipWidget)
 	}
-	// ponytail: cap map at 500 entries by evicting one arbitrary key instead of adding an LRU.
+	// shortcut: evicts one arbitrary entry at the cap; use an LRU if live widgets get evicted.
 	if len(h.clipWidgets) >= maxPendingWidgets {
 		for k := range h.clipWidgets {
 			delete(h.clipWidgets, k)
@@ -701,9 +695,6 @@ func (h *ClipHandlers) HandleWidgetQuery(ctx context.Context, q *telego.WidgetQu
 		return
 	}
 	answer := func(text string) {
-		if h.TG == nil {
-			return
-		}
 		if len(text) > maxWidgetDataBytes {
 			text = truncateUTF8(text, maxWidgetDataBytes)
 		}

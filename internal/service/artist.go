@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"gemfactory/internal/model"
+	"html"
 	"slices"
 	"strings"
 )
@@ -53,55 +54,54 @@ func (s *ArtistService) Deactivate(ctx context.Context, artists []string) (int, 
 	return s.repo.DeactivateByNames(ctx, cleanNames)
 }
 
-func (s *ArtistService) Export(ctx context.Context) (string, error) {
-	allArtists, err := s.repo.GetAll(ctx)
-	if err != nil {
-		return "", fmt.Errorf("failed to get all artists: %w", err)
-	}
-	return s.formatArtists(allArtists), nil
+// ArtistList holds sorted artist names split by gender; mixed groups are listed as male.
+type ArtistList struct {
+	Female []string
+	Male   []string
 }
 
-func (s *ArtistService) FormatList(ctx context.Context) (string, error) {
+// All lists every artist, deactivated ones included.
+func (s *ArtistService) All(ctx context.Context) (ArtistList, error) {
+	artists, err := s.repo.GetAll(ctx)
+	if err != nil {
+		return ArtistList{}, fmt.Errorf("failed to get all artists: %w", err)
+	}
+	return newArtistList(artists), nil
+}
+
+// Active lists the tracked artists.
+func (s *ArtistService) Active(ctx context.Context) (ArtistList, error) {
 	artists, err := s.repo.GetActive(ctx)
 	if err != nil {
-		return "", fmt.Errorf("failed to get active artists: %w", err)
+		return ArtistList{}, fmt.Errorf("failed to get active artists: %w", err)
 	}
-	return s.formatArtists(artists), nil
+	return newArtistList(artists), nil
 }
 
-func (s *ArtistService) formatArtists(artists []model.Artist) string {
-	var femaleArtists []string
-	var maleArtists []string
-
-	for _, artist := range artists {
-		if artist.IsFemale() {
-			femaleArtists = append(femaleArtists, artist.Name)
+func newArtistList(artists []model.Artist) ArtistList {
+	var l ArtistList
+	for _, a := range artists {
+		if a.IsFemale() {
+			l.Female = append(l.Female, a.Name)
 		} else {
-			maleArtists = append(maleArtists, artist.Name)
+			l.Male = append(l.Male, a.Name)
 		}
 	}
+	slices.Sort(l.Female)
+	slices.Sort(l.Male)
+	return l
+}
 
-	var response strings.Builder
-	response.WriteString("<b>Female Artists:</b>\n")
-	if len(femaleArtists) == 0 {
-		response.WriteString("empty\n")
-	} else {
-		slices.Sort(femaleArtists)
-		fmt.Fprintf(&response, "<code>%s</code>\n", strings.Join(femaleArtists, ", "))
+// HTML renders the list as a Telegram message.
+func (l ArtistList) HTML() string {
+	names := func(list []string) string {
+		if len(list) == 0 {
+			return "empty"
+		}
+		return "<code>" + html.EscapeString(strings.Join(list, ", ")) + "</code>"
 	}
-
-	response.WriteString("\n<b>Male Artists:</b>\n")
-	if len(maleArtists) == 0 {
-		response.WriteString("empty\n")
-	} else {
-		slices.Sort(maleArtists)
-		fmt.Fprintf(&response, "<code>%s</code>\n", strings.Join(maleArtists, ", "))
-	}
-
-	fmt.Fprintf(&response, "\nTotal Artists: %d\nFemale: %d\nMale: %d",
-		len(femaleArtists)+len(maleArtists), len(femaleArtists), len(maleArtists))
-
-	return response.String()
+	return fmt.Sprintf("<b>Female Artists:</b>\n%s\n\n<b>Male Artists:</b>\n%s\n\nTotal Artists: %d\nFemale: %d\nMale: %d",
+		names(l.Female), names(l.Male), len(l.Female)+len(l.Male), len(l.Female), len(l.Male))
 }
 
 func (s *ArtistService) GetCounts(ctx context.Context) (femaleCount, maleCount, totalCount int, err error) {

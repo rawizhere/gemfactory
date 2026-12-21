@@ -12,7 +12,7 @@ import (
 
 func TestKeyboardManager(t *testing.T) {
 	cfg := &config.Config{Timezone: "UTC"}
-	mgr := NewManager(nil, nil, cfg, slog.New(slog.DiscardHandler))
+	mgr := NewManager(nil, cfg, slog.New(slog.DiscardHandler))
 
 	mainKb := mgr.GetMainKeyboard()
 	require.NotNil(t, mainKb)

@@ -28,16 +28,12 @@ import (
 
 // Bot coordinates the lifecycle of all services, workers, and the Telegram client.
 type Bot struct {
-	config         *config.Config
 	logger         *slog.Logger
 	db             *storage.Postgres
 	telegram       *telegram.Client
 	web            *web.Server
-	services       *service.Services
-	keyboard       *keyboard.Manager
 	router         *Router
 	releaseChecker *worker.ReleaseChecker
-	downloader     *downloader.Service
 	wg             sync.WaitGroup
 	ctx            context.Context
 	cancel         context.CancelFunc
@@ -65,9 +61,6 @@ func NewBot(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*Bot,
 	if cfg.BotToken == "" {
 		cfg.BotToken = provider.Value(ctx, settings.BotToken)
 	}
-	if cfg.AdminUsername == "" {
-		cfg.AdminUsername = strings.TrimPrefix(provider.Value(ctx, settings.AdminUsername), "@")
-	}
 
 	artistRepo := storage.NewArtistRepository(db.GetDB())
 	releaseRepo := storage.NewReleaseRepository(db.GetDB())
@@ -78,7 +71,7 @@ func NewBot(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*Bot,
 		return nil, fmt.Errorf("failed to create telegram client: %w", err)
 	}
 
-	keyboardManager := keyboard.NewManager(services.Release, tgClient, cfg, logger)
+	keyboardManager := keyboard.NewManager(tgClient, cfg, logger)
 
 	botCtx, botCancel := context.WithCancel(ctx)
 
@@ -115,16 +108,12 @@ func NewBot(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*Bot,
 	releaseChecker := worker.NewReleaseChecker(services.Release, logger, cfg.ReleaseCheckInterval, adminNotifier)
 
 	return &Bot{
-		config:         cfg,
 		logger:         logger,
 		db:             db,
 		telegram:       tgClient,
 		web:            webServer,
-		services:       services,
-		keyboard:       keyboardManager,
 		router:         router,
 		releaseChecker: releaseChecker,
-		downloader:     downloaderSvc,
 		ctx:            botCtx,
 		cancel:         botCancel,
 	}, nil

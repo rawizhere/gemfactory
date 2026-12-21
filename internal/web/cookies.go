@@ -85,24 +85,6 @@ func cookieHealth(content string, now time.Time) (count int, health string, days
 	return 0, "empty", 0
 }
 
-func (s *Server) getCookie(w http.ResponseWriter, r *http.Request) {
-	domain := r.PathValue("domain")
-	if !validDomain(domain) {
-		http.Error(w, "invalid domain", http.StatusBadRequest)
-		return
-	}
-	cookie, err := s.Cookies.GetByDomain(r.Context(), domain)
-	if err != nil {
-		s.fail(w, err)
-		return
-	}
-	if cookie == nil {
-		http.Error(w, "not found", http.StatusNotFound)
-		return
-	}
-	writeJSON(w, cookie)
-}
-
 func (s *Server) upsertCookie(w http.ResponseWriter, r *http.Request) {
 	domain := r.PathValue("domain")
 	if domain == "_" {
