@@ -809,6 +809,9 @@ func FriendlyError(raw string) string {
 		strings.Contains(raw, "HTTP 429"):
 		return "YouTube rate limit reached. Please try again later."
 
+	case isGooglevideoNetworkError(errors.New(raw)):
+		return "YouTube's video server did not respond. Please try again later."
+
 	default:
 		msg := strings.TrimSpace(raw)
 		if len(msg) > 300 {

@@ -106,6 +106,8 @@ func (s *Service) baseYTDLPArgs(ctx context.Context, cookieFile string) []string
 		"--progress-template", "download:[download] %(progress._percent_str)s of %(progress._total_bytes_estimate_str|progress._total_bytes_str)s at %(progress._speed_str)s ETA %(progress._eta_str)s",
 		"--extractor-retries", "3",
 		"--socket-timeout", strconv.Itoa(socketTimeout),
+		// Section downloads run in ffmpeg, which ignores --socket-timeout; rw_timeout is in microseconds.
+		"--downloader-args", fmt.Sprintf("ffmpeg_i:-rw_timeout %d", socketTimeout*1_000_000),
 		"--retries", strconv.Itoa(retries),
 		"--fragment-retries", "3",
 	}
