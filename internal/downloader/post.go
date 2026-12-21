@@ -5,8 +5,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"html"
 	"io"
-	"math"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -14,6 +15,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -199,71 +201,122 @@ func cookieDomainFor(raw string) string {
 
 func (s *Service) fetchPostSource(ctx context.Context, rawURL, cookieFile string) (*postSource, error) {
 	if id := tweetID(rawURL); id != "" {
-		return fetchTweet(ctx, id, float64(s.telegramFileLimitBytes(ctx)))
+		return s.fetchTweet(ctx, id, rawURL, cookieFile)
 	}
 	return s.fetchInstagramPost(ctx, rawURL, cookieFile)
 }
 
-// tweetAPI is the public endpoint behind X's embed widget; it needs no auth.
-var tweetAPI = "https://cdn.syndication.twimg.com/tweet-result"
-
-type tweetResult struct {
-	TypeName  string `json:"__typename"`
-	Text      string `json:"text"`
-	Tombstone struct {
-		Text struct {
-			Text string `json:"text"`
-		} `json:"text"`
-	} `json:"tombstone"`
-	Entities struct {
-		URLs []struct {
-			URL         string `json:"url"`
-			ExpandedURL string `json:"expanded_url"`
-		} `json:"urls"`
-		Media []struct {
-			URL string `json:"url"`
-		} `json:"media"`
-	} `json:"entities"`
-	MediaDetails []struct {
-		Type          string `json:"type"` // photo, video, animated_gif
-		MediaURLHTTPS string `json:"media_url_https"`
-		VideoInfo     struct {
-			DurationMillis float64 `json:"duration_millis"`
-			Variants       []struct {
-				ContentType string  `json:"content_type"`
-				Bitrate     float64 `json:"bitrate"`
-				URL         string  `json:"url"`
-			} `json:"variants"`
-		} `json:"video_info"`
-	} `json:"mediaDetails"`
+// tweet is the part of X's GraphQL post object that the bot uses.
+type tweet struct {
+	RestID string `json:"rest_id"`
+	Note   struct {
+		Results struct {
+			Result struct {
+				Text string `json:"text"`
+			} `json:"result"`
+		} `json:"note_tweet_results"`
+	} `json:"note_tweet"` // full text of posts longer than 280 characters
+	Legacy *struct {
+		FullText string `json:"full_text"`
+		Entities struct {
+			URLs []struct {
+				URL         string `json:"url"`
+				ExpandedURL string `json:"expanded_url"`
+			} `json:"urls"`
+		} `json:"entities"`
+		ExtendedEntities struct {
+			Media []tweetMedia `json:"media"`
+		} `json:"extended_entities"`
+	} `json:"legacy"`
 }
 
-func fetchTweet(ctx context.Context, id string, limitBytes float64) (*postSource, error) {
-	q := url.Values{"id": {id}, "token": {tweetToken(id)}, "lang": {"en"}}
-	body, err := httpGet(ctx, tweetAPI+"?"+q.Encode())
-	if err != nil {
-		return nil, fmt.Errorf("tweet unavailable (deleted, protected or age-restricted?): %w", err)
-	}
-	var tw tweetResult
-	if err := json.Unmarshal(body, &tw); err != nil {
-		return nil, fmt.Errorf("parse tweet: %w", err)
-	}
-	if tw.TypeName == "TweetTombstone" {
-		// X answers with a tombstone for deleted, suspended and age-restricted (18+) posts alike.
-		reason := strings.TrimSuffix(strings.TrimSpace(tw.Tombstone.Text.Text), "Learn more")
-		return nil, fmt.Errorf("post is not available for download (deleted, suspended or sensitive/18+): %s", strings.TrimSpace(reason))
-	}
+type tweetMedia struct {
+	URL           string `json:"url"`
+	Type          string `json:"type"` // photo, video, animated_gif
+	MediaURLHTTPS string `json:"media_url_https"`
+	VideoInfo     struct {
+		DurationMillis float64 `json:"duration_millis"`
+		Variants       []struct {
+			ContentType string  `json:"content_type"`
+			Bitrate     float64 `json:"bitrate"`
+			URL         string  `json:"url"`
+		} `json:"variants"`
+	} `json:"video_info"`
+}
 
-	text := tw.Text
-	for _, m := range tw.Entities.Media {
+// fetchTweet reads the X API response that yt-dlp saves with --write-pages: its own output drops photos.
+func (s *Service) fetchTweet(ctx context.Context, id, rawURL, cookieFile string) (*postSource, error) {
+	bin, err := YTDLPBinary()
+	if err != nil {
+		return nil, err
+	}
+	dir, err := os.MkdirTemp("", "gemfactory-tweet-*")
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = os.RemoveAll(dir) }()
+
+	// Without --use-extractors yt-dlp would also follow links found in the post.
+	args := append(s.baseYTDLPArgs(ctx, cookieFile), "--ignore-no-formats-error", "--write-pages", "--use-extractors", "twitter", "-J", "--", rawURL)
+	cmd := exec.CommandContext(ctx, bin, args...)
+	cmd.Dir = dir
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	_, runErr := cmd.Output()
+
+	// yt-dlp exits with an error for posts without video, yet the response is already saved.
+	dumps, _ := filepath.Glob(filepath.Join(dir, "*.dump"))
+	for _, p := range dumps {
+		data, err := os.ReadFile(p)
+		if err != nil {
+			continue
+		}
+		if tw := findTweet(data, id); tw != nil {
+			return tw.source(float64(s.telegramFileLimitBytes(ctx))), nil
+		}
+	}
+	if runErr != nil {
+		return nil, fmt.Errorf("yt-dlp: %w: %s", runErr, truncate(stderr.String(), 2000))
+	}
+	return nil, fmt.Errorf("no data from X: the post is deleted or hidden")
+}
+
+// findTweet returns the post with the given ID from anywhere in an X API response, or nil.
+func findTweet(raw json.RawMessage, id string) *tweet {
+	var tw tweet
+	if json.Unmarshal(raw, &tw) == nil && tw.RestID == id && tw.Legacy != nil {
+		return &tw
+	}
+	var children []json.RawMessage
+	var object map[string]json.RawMessage
+	if json.Unmarshal(raw, &object) == nil {
+		children = slices.Collect(maps.Values(object))
+	} else if json.Unmarshal(raw, &children) != nil {
+		return nil
+	}
+	for _, child := range children {
+		if found := findTweet(child, id); found != nil {
+			return found
+		}
+	}
+	return nil
+}
+
+func (tw *tweet) source(limitBytes float64) *postSource {
+	media := tw.Legacy.ExtendedEntities.Media
+	text := tw.Legacy.FullText
+	if note := tw.Note.Results.Result.Text; note != "" {
+		text = note
+	}
+	for _, m := range media {
 		text = strings.ReplaceAll(text, m.URL, "")
 	}
-	for _, u := range tw.Entities.URLs {
+	for _, u := range tw.Legacy.Entities.URLs {
 		text = strings.ReplaceAll(text, u.URL, u.ExpandedURL)
 	}
-	src := &postSource{text: strings.TrimSpace(text)}
+	src := &postSource{text: strings.TrimSpace(html.UnescapeString(text))}
 
-	for _, m := range tw.MediaDetails {
+	for _, m := range media {
 		if m.Type == "photo" {
 			src.items = append(src.items, postItem{url: m.MediaURLHTTPS + "?name=orig"})
 			continue
@@ -290,71 +343,7 @@ func fetchTweet(ctx context.Context, id string, limitBytes float64) (*postSource
 			src.items = append(src.items, postItem{video: true, url: best})
 		}
 	}
-	return src, nil
-}
-
-// tweetToken mirrors the embed widget: ((id / 1e15) * Math.PI).toString(36) with zeros and dots stripped.
-func tweetToken(id string) string {
-	var n float64
-	if _, err := fmt.Sscan(id, &n); err != nil {
-		return ""
-	}
-	return strings.NewReplacer("0", "", ".", "").Replace(jsRadixString(n/1e15*math.Pi, 36))
-}
-
-// jsRadixString ports V8's DoubleToRadixCString so fractional output matches Number.prototype.toString(radix).
-func jsRadixString(value float64, radix int) string {
-	const chars = "0123456789abcdefghijklmnopqrstuvwxyz"
-	integer := math.Floor(value)
-	fraction := value - integer
-	delta := math.Max(0.5*(math.Nextafter(value, math.Inf(1))-value), math.SmallestNonzeroFloat64)
-
-	var frac []byte
-	if fraction >= delta {
-		for {
-			fraction *= float64(radix)
-			delta *= float64(radix)
-			digit := int(fraction)
-			frac = append(frac, chars[digit])
-			fraction -= float64(digit)
-			if fraction > 0.5 || (fraction == 0.5 && digit&1 == 1) {
-				if fraction+delta > 1 {
-					// Round up, propagating carries into the integer part.
-					for {
-						last := len(frac) - 1
-						if last < 0 {
-							integer++
-							break
-						}
-						d := strings.IndexByte(chars, frac[last])
-						frac = frac[:last]
-						if d+1 < radix {
-							frac = append(frac, chars[d+1])
-							break
-						}
-					}
-					break
-				}
-			}
-			if fraction < delta {
-				break
-			}
-		}
-	}
-
-	var intPart []byte
-	for {
-		rem := math.Mod(integer, float64(radix))
-		intPart = append([]byte{chars[int(rem)]}, intPart...)
-		integer = (integer - rem) / float64(radix)
-		if integer <= 0 {
-			break
-		}
-	}
-	if len(frac) == 0 {
-		return string(intPart)
-	}
-	return string(intPart) + "." + string(frac)
+	return src
 }
 
 // igInfo is the subset of yt-dlp's -J output used for posts; a carousel is a playlist of entries.
@@ -454,15 +443,6 @@ func fetch(ctx context.Context, rawURL string) (*http.Response, error) {
 		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
 	return resp, nil
-}
-
-func httpGet(ctx context.Context, rawURL string) ([]byte, error) {
-	resp, err := fetch(ctx, rawURL)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = resp.Body.Close() }()
-	return io.ReadAll(io.LimitReader(resp.Body, 10<<20))
 }
 
 func downloadHTTP(ctx context.Context, rawURL, outPath string) error {
