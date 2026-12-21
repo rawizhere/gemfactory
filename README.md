@@ -66,7 +66,7 @@ gemfactory/
 1. Configure `.env` (see `env.example`).
 2. Run with Docker:
    ```bash
-   docker-compose up -d
+   docker compose --env-file .env -f deployments/docker-compose.yml up -d
    ```
 
 ## License

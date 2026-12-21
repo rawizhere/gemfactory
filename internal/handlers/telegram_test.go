@@ -36,8 +36,6 @@ func (f *fakeAPI) sent() []string {
 
 type memConfig map[string]string
 
-func (m memConfig) Get(context.Context, string) (*model.Config, error) { return nil, nil }
-
 func (m memConfig) GetAll(context.Context) ([]model.Config, error) {
 	var out []model.Config
 	for k, v := range m {

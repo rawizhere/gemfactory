@@ -6,7 +6,6 @@ import (
 	"context"
 	_ "embed"
 	"fmt"
-	"html"
 	"html/template"
 	"log/slog"
 	"strings"
@@ -15,6 +14,7 @@ import (
 	"github.com/mymmrac/telego/telegoutil"
 
 	"gemfactory/internal/model"
+	"gemfactory/internal/service"
 	"gemfactory/internal/settings"
 )
 
@@ -105,94 +105,77 @@ func (h *UserHandlers) Month(ctx context.Context, message *telego.Message) {
 		monthQuery = fmt.Sprintf("%s-%s", month, year)
 	}
 
-	response, err := h.Services.Release.GetReleasesForMonth(ctx, monthQuery, femaleOnly, maleOnly)
+	list, err := h.Services.Release.GetReleasesForMonth(ctx, monthQuery, femaleOnly, maleOnly)
 	if err != nil {
 		h.HandleError(ctx, message.Chat.ID, err, "Error retrieving releases")
 		return
 	}
-
-	if h.sendReleasesWidget(ctx, message, parseReleasesWidgetData(response), h.Keyboard.GetMainKeyboard()) {
-		return
-	}
-	_ = h.TG.SendMessageWithMarkup(ctx, message.Chat.ID, response, h.Keyboard.GetMainKeyboard())
+	_ = h.sendList(ctx, message.Chat, releasesWidget(list), list.HTML(), h.Keyboard.GetMainKeyboard())
 }
 
+// HandleMonthCallback shows releases for the "month_<name>" callback data.
 func (h *UserHandlers) HandleMonthCallback(ctx context.Context, callback *telego.CallbackQuery) error {
-	if callback != nil && callback.Message != nil {
-		chat := callback.Message.GetChat()
-		if chat.Type == telego.ChatTypePrivate && h.Services != nil && h.Services.Settings != nil && h.Services.Settings.Bool(ctx, settings.WidgetReleasesEnabled) {
-			month := strings.TrimPrefix(callback.Data, "month_")
-			releases, err := h.Services.Release.GetReleasesForMonth(ctx, month, false, false)
-			if err != nil {
-				return fmt.Errorf("failed to get releases for month %s: %w", month, err)
-			}
-			if releases != "" {
-				if h.sendReleasesWidget(ctx, &telego.Message{Chat: chat}, parseReleasesWidgetData(releases), h.Keyboard.GetMainKeyboard()) {
-					return nil
-				}
-				return h.TG.SendMessageWithMarkup(ctx, chat.ID, releases, h.Keyboard.GetMainKeyboard())
-			}
-		}
+	if callback.Message == nil {
+		return fmt.Errorf("callback query message is nil")
 	}
-	return h.Keyboard.HandleMonthCallback(ctx, callback)
+	month := strings.TrimPrefix(callback.Data, "month_")
+	list, err := h.Services.Release.GetReleasesForMonth(ctx, month, false, false)
+	if err != nil {
+		return fmt.Errorf("failed to get releases for month %s: %w", month, err)
+	}
+	return h.sendList(ctx, callback.Message.GetChat(), releasesWidget(list), list.HTML(), h.Keyboard.GetMainKeyboard())
 }
 
 func (h *UserHandlers) Artists(ctx context.Context, message *telego.Message) {
-	response, err := h.Services.Artist.FormatList(ctx)
+	list, err := h.Services.Artist.Active(ctx)
 	if err != nil {
 		h.HandleError(ctx, message.Chat.ID, err, "Error retrieving artist list")
 		return
 	}
-	if h.sendReleasesWidget(ctx, message, parseArtistsWidgetData(response), h.Keyboard.GetMainKeyboard()) {
-		return
-	}
-	_ = h.TG.SendMessageWithMarkup(ctx, message.Chat.ID, response, h.Keyboard.GetMainKeyboard())
+	_ = h.sendList(ctx, message.Chat, artistsWidget(list), list.HTML(), h.Keyboard.GetMainKeyboard())
 }
 
 func (h *UserHandlers) Search(ctx context.Context, message *telego.Message) {
 	parts := strings.SplitN(message.Text, " ", 2)
 	if len(parts) < 2 {
-		_ = h.TG.SendMessage(ctx, message.Chat.ID, "Usage: /search <artist_name>")
+		_ = h.TG.SendMessage(ctx, message.Chat.ID, "Usage: /search &lt;artist_name&gt;")
 		return
 	}
 
-	artistName := strings.TrimSpace(parts[1])
-	response, err := h.Services.Release.GetByArtist(ctx, artistName)
+	list, err := h.Services.Release.GetByArtist(ctx, strings.TrimSpace(parts[1]))
 	if err != nil {
 		h.HandleError(ctx, message.Chat.ID, err, "Search error")
 		return
 	}
-	if h.sendReleasesWidget(ctx, message, parseReleasesWidgetData(response), nil) {
-		return
-	}
-	_ = h.TG.SendMessage(ctx, message.Chat.ID, response)
+	_ = h.sendList(ctx, message.Chat, releasesWidget(list), list.HTML(), nil)
 }
 
-func (h *UserHandlers) sendReleasesWidget(ctx context.Context, message *telego.Message, data releasesWidgetData, markup telego.ReplyMarkup) bool {
-	if message == nil || message.Chat.Type != telego.ChatTypePrivate || h.TG == nil {
-		return false
+// sendList sends the widget when it is enabled and accepted, else the text.
+func (h *UserHandlers) sendList(ctx context.Context, chat telego.Chat, data releasesWidgetData, text string, markup telego.ReplyMarkup) error {
+	if h.sendReleasesWidget(ctx, chat, data, markup) {
+		return nil
 	}
-	if h.Services == nil || h.Services.Settings == nil || !h.Services.Settings.Bool(ctx, settings.WidgetReleasesEnabled) {
+	return h.TG.SendMessageWithMarkup(ctx, chat.ID, text, markup)
+}
+
+func (h *UserHandlers) sendReleasesWidget(ctx context.Context, chat telego.Chat, data releasesWidgetData, markup telego.ReplyMarkup) bool {
+	if chat.Type != telego.ChatTypePrivate || !h.Services.Settings.Bool(ctx, settings.WidgetReleasesEnabled) {
 		return false
 	}
 
 	htmlStr, err := renderReleasesWidget(data)
 	if err != nil {
-		if h.Logger != nil {
-			h.Logger.Debug("Skipping releases widget", slog.Any("error", err))
-		}
+		h.Logger.Debug("Skipping releases widget", slog.Any("error", err))
 		return false
 	}
 
 	_, err = h.TG.SendWidget(ctx, &telego.SendWidgetParams{
-		ChatID:      telegoutil.ID(message.Chat.ID),
+		ChatID:      telegoutil.ID(chat.ID),
 		HTML:        htmlStr,
 		ReplyMarkup: markup,
 	})
 	if err != nil {
-		if h.Logger != nil {
-			h.Logger.Warn("SendWidget failed, falling back to text", slog.Any("error", err))
-		}
+		h.Logger.Warn("SendWidget failed, falling back to text", slog.Any("error", err))
 		return false
 	}
 	return true
@@ -223,97 +206,27 @@ func zlibCompressedLen(b []byte) int {
 	return out.Len()
 }
 
-func parseReleasesWidgetData(response string) releasesWidgetData {
-	header, body, _ := strings.Cut(response, "\n\n")
-	title := strings.TrimSuffix(strings.TrimSpace(header), ":")
-
-	var items []widgetItem
-	for _, line := range strings.Split(body, "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" || line == "No releases found" {
-			continue
-		}
-		items = append(items, parseReleaseLine(line))
+func releasesWidget(list service.ReleaseList) releasesWidgetData {
+	data := releasesWidgetData{Title: list.Title, Count: len(list.Lines)}
+	for _, l := range list.Lines {
+		data.Items = append(data.Items, widgetItem{
+			Meta:   l.Date,
+			Name:   l.Artist,
+			Detail: strings.ReplaceAll(l.Detail, " | ", " · "),
+			YT:     l.MV,
+			SP:     l.Spotify,
+		})
 	}
-	return releasesWidgetData{Title: title, Count: len(items), Items: items}
+	return data
 }
 
-func parseReleaseLine(line string) widgetItem {
-	date, rest, ok := strings.Cut(line, " | <b>")
-	if !ok {
-		return widgetItem{Name: html.UnescapeString(line)}
+func artistsWidget(list service.ArtistList) releasesWidgetData {
+	data := releasesWidgetData{Title: "Tracked Artists", Count: len(list.Female) + len(list.Male)}
+	for _, name := range list.Female {
+		data.Items = append(data.Items, widgetItem{Meta: "F", Name: name})
 	}
-	artist, after, ok := strings.Cut(rest, "</b>")
-	if !ok {
-		return widgetItem{Name: html.UnescapeString(line)}
+	for _, name := range list.Male {
+		data.Items = append(data.Items, widgetItem{Meta: "M", Name: name})
 	}
-	after = strings.TrimPrefix(after, " | ")
-
-	var yt, sp string
-	if idx := strings.LastIndex(after, " | <a href=\""); idx != -1 {
-		yt, sp = extractReleaseLinks(after[idx+3:])
-		after = after[:idx]
-	} else if strings.HasPrefix(after, "<a href=\"") {
-		yt, sp = extractReleaseLinks(after)
-		after = ""
-	}
-
-	return widgetItem{
-		Meta:   date,
-		Name:   html.UnescapeString(artist),
-		Detail: html.UnescapeString(strings.ReplaceAll(after, " | ", " · ")),
-		YT:     yt,
-		SP:     sp,
-	}
-}
-
-func extractReleaseLinks(s string) (yt, sp string) {
-	for _, part := range strings.Split(s, " / ") {
-		hrefRest, ok := strings.CutPrefix(part, `<a href="`)
-		if !ok {
-			continue
-		}
-		href, label, ok := strings.Cut(hrefRest, `">`)
-		if !ok {
-			continue
-		}
-		href = html.UnescapeString(href)
-		switch label {
-		case "YT</a>":
-			yt = href
-		case "SP</a>":
-			sp = href
-		}
-	}
-	return yt, sp
-}
-
-func parseArtistsWidgetData(response string) releasesWidgetData {
-	var items []widgetItem
-	items = append(items, extractArtistGroup(response, "<b>Female Artists:</b>\n", "F")...)
-	items = append(items, extractArtistGroup(response, "<b>Male Artists:</b>\n", "M")...)
-	return releasesWidgetData{Title: "Tracked Artists", Count: len(items), Items: items}
-}
-
-func extractArtistGroup(s, header, tag string) []widgetItem {
-	_, rest, ok := strings.Cut(s, header)
-	if !ok {
-		return nil
-	}
-	line, _, _ := strings.Cut(rest, "\n")
-	inner, ok := strings.CutPrefix(line, "<code>")
-	if !ok {
-		return nil
-	}
-	inner, ok = strings.CutSuffix(inner, "</code>")
-	if !ok {
-		return nil
-	}
-	var items []widgetItem
-	for _, name := range strings.Split(inner, ", ") {
-		if name = strings.TrimSpace(name); name != "" {
-			items = append(items, widgetItem{Meta: tag, Name: html.UnescapeString(name)})
-		}
-	}
-	return items
+	return data
 }

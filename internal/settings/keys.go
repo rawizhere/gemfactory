@@ -99,7 +99,6 @@ var (
 // Keys read through the Provider but not edited in the settings panel.
 var (
 	BotToken       = Key{Name: "BOT_TOKEN"}
-	AdminUsername  = Key{Name: "ADMIN_USERNAME"}
 	AdminChatID    = Key{Name: "ADMIN_CHAT_ID"}    // learned from the admin's first private message
 	AdminChatOwner = Key{Name: "ADMIN_CHAT_OWNER"} // ADMIN_USERNAME for which ADMIN_CHAT_ID was learned
 )

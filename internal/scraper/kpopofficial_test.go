@@ -5,8 +5,6 @@ import (
 	"testing"
 	"time"
 
-	"log/slog"
-
 	"github.com/PuerkitoBio/goquery"
 	"github.com/stretchr/testify/require"
 )
@@ -48,22 +46,6 @@ func TestCleanArtistName(t *testing.T) {
 	require.Equal(t, "'hi'", cleanArtistName("‘hi’ 🔥★"))
 }
 
-func TestCleanAlbumURL(t *testing.T) {
-	require.Equal(t, "https://kpopofficial.com/album/x/", cleanAlbumURL("https://kpopofficial.com/album/x/?utm=1#top"))
-}
-
-func TestUniqueStrings(t *testing.T) {
-	in := []string{
-		"https://kpopofficial.com/album/a/",
-		"https://kpopofficial.com/album/a/?x=1",
-		"https://kpopofficial.com/album/b/",
-	}
-	out := uniqueStrings(in)
-	require.Len(t, out, 2, "uniqueStrings = %v", out)
-	require.Equal(t, in[0], out[0], "uniqueStrings = %v", out)
-	require.Equal(t, in[2], out[1], "uniqueStrings = %v", out)
-}
-
 func TestReleaseInMonthAndYear(t *testing.T) {
 	d := time.Date(2024, time.March, 5, 0, 0, 0, 0, time.UTC)
 	require.True(t, releaseInMonth(d, "march", "2024"), "expected date in march 2024")
@@ -90,12 +72,10 @@ func TestParseEventPageFromDoc(t *testing.T) {
 <a href="https://open.spotify.com/album/12345?si=x">Spotify</a>
 </div></body></html>`
 
-	f := &Fetcher{logger: slog.New(slog.DiscardHandler)}
 	doc, err := newTestDoc(html)
 	require.NoError(t, err, "failed to parse html")
 
-	rels, links, err := f.parseEventPageFromDoc(doc, "https://kpopofficial.com/post/how-sweet")
-	require.NoError(t, err)
+	rels := parseEventPageFromDoc(doc, "https://kpopofficial.com/post/how-sweet")
 	require.Len(t, rels, 2)
 
 	first := rels[0]
@@ -107,9 +87,6 @@ func TestParseEventPageFromDoc(t *testing.T) {
 	require.Equal(t, "https://www.youtube.com/watch?v=fEw9f8u0BaM", first.MV)
 	require.Equal(t, "https://open.spotify.com/album/12345", first.Spotify)
 
-	require.Len(t, links, 2, "subLinks = %v", links)
-	require.True(t, strings.HasSuffix(links[0], "/album/how-sweet"), "subLinks = %v", links)
-
 	second := rels[1]
 	require.Equal(t, "MV Release", second.Title, "secondary event title mismatch")
 }
@@ -120,12 +97,10 @@ func TestParseEventPageFromDocFallbackDate(t *testing.T) {
 <div class="entry-content"><p>Available since June 1, 2024 worldwide.</p></div>
 </body></html>`
 
-	f := &Fetcher{logger: slog.New(slog.DiscardHandler)}
 	doc, err := newTestDoc(html)
 	require.NoError(t, err, "failed to parse html")
 
-	rels, _, err := f.parseEventPageFromDoc(doc, "https://kpopofficial.com/post/x")
-	require.NoError(t, err)
+	rels := parseEventPageFromDoc(doc, "https://kpopofficial.com/post/x")
 	require.Len(t, rels, 1)
 	require.Equal(t, time.Date(2024, time.June, 1, 0, 0, 0, 0, time.UTC), rels[0].Date)
 }
@@ -167,12 +142,10 @@ func TestParseEventPageFromDocGreenShift(t *testing.T) {
 </div>
 </div></body></html>`
 
-	f := &Fetcher{logger: slog.New(slog.DiscardHandler)}
 	doc, err := newTestDoc(html)
 	require.NoError(t, err, "failed to parse html")
 
-	rels, _, err := f.parseEventPageFromDoc(doc, "https://kpopofficial.com/album/xin-chain-reaction")
-	require.NoError(t, err)
+	rels := parseEventPageFromDoc(doc, "https://kpopofficial.com/album/xin-chain-reaction")
 	require.Len(t, rels, 1, "rels = %+v", rels)
 	require.Equal(t, "X:IN", rels[0].Artist)
 	require.Equal(t, "1st Studio Album – Chain Reaction", rels[0].AlbumName)
@@ -200,12 +173,10 @@ func TestParseEventPageFromDocGreenShiftPreRelease(t *testing.T) {
 <iframe src="https://www.youtube.com/embed/videoseries?si=abc&list=OLAK5uy_x"></iframe>
 </div></body></html>`
 
-	f := &Fetcher{logger: slog.New(slog.DiscardHandler)}
 	doc, err := newTestDoc(html)
 	require.NoError(t, err, "failed to parse html")
 
-	rels, _, err := f.parseEventPageFromDoc(doc, "https://kpopofficial.com/album/ateez-drip")
-	require.NoError(t, err)
+	rels := parseEventPageFromDoc(doc, "https://kpopofficial.com/album/ateez-drip")
 	require.Len(t, rels, 1, "rels = %+v", rels)
 	require.Equal(t, "Pre-release “Drip”", rels[0].Title)
 	require.Equal(t, "15th Mini Album – GOLDEN HOUR : Part.6", rels[0].AlbumName)
@@ -214,7 +185,6 @@ func TestParseEventPageFromDocGreenShiftPreRelease(t *testing.T) {
 }
 
 func TestParseEventPageFromDocGreenShiftMultiDate(t *testing.T) {
-	f := &Fetcher{logger: slog.New(slog.DiscardHandler)}
 
 	t.Run("date then label with main date deduplicated", func(t *testing.T) {
 		html := `<html><body>
@@ -238,8 +208,7 @@ func TestParseEventPageFromDocGreenShiftMultiDate(t *testing.T) {
 </div></body></html>`
 		doc, err := newTestDoc(html)
 		require.NoError(t, err)
-		rels, _, err := f.parseEventPageFromDoc(doc, "https://kpopofficial.com/album/onew-chakgak")
-		require.NoError(t, err)
+		rels := parseEventPageFromDoc(doc, "https://kpopofficial.com/album/onew-chakgak")
 		require.Len(t, rels, 3, "rels = %+v", rels)
 		require.Equal(t, "1st Single Album – Illusion", rels[0].Title)
 		require.Equal(t, time.Date(2026, time.October, 20, 0, 0, 0, 0, time.UTC), rels[0].Date)
@@ -267,8 +236,7 @@ func TestParseEventPageFromDocGreenShiftMultiDate(t *testing.T) {
 </div></body></html>`
 		doc, err := newTestDoc(html)
 		require.NoError(t, err)
-		rels, _, err := f.parseEventPageFromDoc(doc, "https://kpopofficial.com/album/a2o-soul-superstar")
-		require.NoError(t, err)
+		rels := parseEventPageFromDoc(doc, "https://kpopofficial.com/album/a2o-soul-superstar")
 		require.Len(t, rels, 2, "rels = %+v", rels)
 		require.Equal(t, "Debut Album Pre-Release Single – SUPERSTAR", rels[0].Title)
 		require.Equal(t, time.Date(2026, time.October, 13, 0, 0, 0, 0, time.UTC), rels[0].Date)
@@ -298,8 +266,7 @@ func TestParseEventPageFromDocGreenShiftMultiDate(t *testing.T) {
 </div></body></html>`
 		doc, err := newTestDoc(html)
 		require.NoError(t, err)
-		rels, _, err := f.parseEventPageFromDoc(doc, "https://kpopofficial.com/album/ive-pre-release-looks-can-kill")
-		require.NoError(t, err)
+		rels := parseEventPageFromDoc(doc, "https://kpopofficial.com/album/ive-pre-release-looks-can-kill")
 		require.Len(t, rels, 2, "rels = %+v", rels)
 		require.Equal(t, "Pre-release “Looks Can Kill”", rels[0].Title)
 		require.Equal(t, time.Date(2026, time.October, 19, 0, 0, 0, 0, time.UTC), rels[0].Date)
@@ -325,8 +292,7 @@ func TestParseEventPageFromDocGreenShiftMultiDate(t *testing.T) {
 </div></body></html>`
 		doc, err := newTestDoc(html)
 		require.NoError(t, err)
-		rels, _, err := f.parseEventPageFromDoc(doc, "https://kpopofficial.com/album/yesung-where-we-are")
-		require.NoError(t, err)
+		rels := parseEventPageFromDoc(doc, "https://kpopofficial.com/album/yesung-where-we-are")
 		require.Len(t, rels, 2, "rels = %+v", rels)
 		require.Equal(t, "2nd Album – Where We Are", rels[0].Title)
 		require.Equal(t, time.Date(2026, time.October, 6, 0, 0, 0, 0, time.UTC), rels[0].Date)
@@ -336,7 +302,6 @@ func TestParseEventPageFromDocGreenShiftMultiDate(t *testing.T) {
 }
 
 func TestParseEventPageFromDocPreReleaseTitleAndSpotifyFilter(t *testing.T) {
-	f := &Fetcher{logger: slog.New(slog.DiscardHandler)}
 	html := `<html><body>
 <h1 class="entry-title">A2O SOUL – SUPERSTAR (2026)</h1>
 <div class="entry-content">
@@ -353,8 +318,7 @@ func TestParseEventPageFromDocPreReleaseTitleAndSpotifyFilter(t *testing.T) {
 </div></body></html>`
 	doc, err := newTestDoc(html)
 	require.NoError(t, err)
-	rels, _, err := f.parseEventPageFromDoc(doc, "https://kpopofficial.com/album/a2o")
-	require.NoError(t, err)
+	rels := parseEventPageFromDoc(doc, "https://kpopofficial.com/album/a2o")
 	require.Len(t, rels, 1)
 	require.Equal(t, "Pre-release “SUPERSTAR”", rels[0].Title)
 	require.Equal(t, "SUPERSTAR", rels[0].TitleTrack)
@@ -366,8 +330,7 @@ func TestParseEventPageFromDocPreReleaseTitleAndSpotifyFilter(t *testing.T) {
 		1)
 	doc2, err := newTestDoc(htmlWithAlbum)
 	require.NoError(t, err)
-	rels2, _, err := f.parseEventPageFromDoc(doc2, "https://kpopofficial.com/album/a2o")
-	require.NoError(t, err)
+	rels2 := parseEventPageFromDoc(doc2, "https://kpopofficial.com/album/a2o")
 	require.Len(t, rels2, 1)
 	require.Equal(t, "https://open.spotify.com/album/1DzXeVnrXrHT6hciDfbGLf", rels2[0].Spotify)
 }
@@ -390,12 +353,10 @@ func TestParseEventPageFromDocTBATrack(t *testing.T) {
 </table>
 </div></body></html>`
 
-	f := &Fetcher{logger: slog.New(slog.DiscardHandler)}
 	doc, err := newTestDoc(html)
 	require.NoError(t, err, "failed to parse html")
 
-	rels, _, err := f.parseEventPageFromDoc(doc, "https://kpopofficial.com/album/riize")
-	require.NoError(t, err)
+	rels := parseEventPageFromDoc(doc, "https://kpopofficial.com/album/riize")
 	require.Len(t, rels, 1)
 	require.Empty(t, rels[0].TitleTrack, "TBA title track must not be stored")
 }

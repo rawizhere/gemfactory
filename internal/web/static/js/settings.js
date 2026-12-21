@@ -71,7 +71,6 @@ const SECTIONS = [
     ],
   },
   { id: 'translation', title: 'Translation', extra: 'translation' },
-  { id: 'advanced', title: 'Advanced', extra: 'advanced' },
   { id: 'system', title: 'System Info', extra: 'system' },
 ];
 
@@ -79,7 +78,6 @@ const state = {
   entries: new Map(), // key -> {value, source, masked, default}
   edited: new Map(),  // key -> raw editor string, only while unsaved
   system: [],
-  advancedRows: [],
   active: 'downloads',
   keyRejected: false,
   models: null, // Gemini catalog, loaded on demand
@@ -158,7 +156,7 @@ function buildEditor(f) {
   return node;
 }
 
-// One settings row: Setting | Value | Description (same layout as the Advanced table).
+// One settings row: Setting | Value | Description.
 function fieldRow(f, opts = {}) {
   const tr = el('tr');
 
@@ -546,76 +544,8 @@ function renderTranslationSection(root) {
 }
 
 // ---------------------------------------------------------------------------
-// Advanced (generic DB config) and System sections
+// System section
 // ---------------------------------------------------------------------------
-
-function renderConfigTable(rows, editable) {
-  const box = editable ? $('#config-db-table') : $('#config-env-table');
-  box.textContent = '';
-  if (!rows.length) {
-    box.appendChild(el('p', { class: 'empty' }, 'No extra settings. Everything configurable lives in the sections above.'));
-    return;
-  }
-
-  const table = el('table');
-  const headRow = el('tr');
-  ['Key', 'Value', 'Description', ''].forEach((t) => headRow.appendChild(el('th', { scope: t ? 'col' : null }, t)));
-  const thead = el('thead');
-  thead.appendChild(headRow);
-  table.appendChild(thead);
-
-  const tbody = el('tbody');
-  rows.forEach((c) => {
-    const tr = el('tr');
-
-    const tdKey = el('td', { style: 'white-space:nowrap' });
-    tdKey.appendChild(el('code', { class: 'mono' }, c.key));
-    tr.appendChild(tdKey);
-
-    const tdVal = el('td');
-    let inputEl = null;
-    if (editable && c.editable) {
-      inputEl = el('input', { type: 'text', value: c.value, style: 'width:100%' });
-      tdVal.appendChild(inputEl);
-    } else {
-      tdVal.textContent = c.value;
-      if (!c.value) tdVal.style.color = 'var(--muted)';
-    }
-    tr.appendChild(tdVal);
-    tr.appendChild(el('td', { style: 'color:var(--muted)' }, c.description || ''));
-
-    const tdAct = el('td', { style: 'text-align:right; white-space:nowrap;' });
-    if (editable && c.editable) {
-      const saveBtn = el('button', { class: 'btn btn-ghost btn-sm', type: 'button' }, 'Save');
-      saveBtn.addEventListener('click', async () => {
-        saveBtn.disabled = true;
-        try {
-          await api('PUT', `/api/config/${encodeURIComponent(c.key)}`, { value: inputEl.value });
-          c.value = inputEl.value; // keep state in sync for re-renders of this section
-          saveBtn.textContent = 'Saved';
-          setTimeout(() => { saveBtn.textContent = 'Save'; saveBtn.disabled = false; }, 1500);
-        } catch (err) {
-          saveBtn.disabled = false;
-          toast(`Failed to save: ${err.message}`, 'error');
-        }
-      });
-      tdAct.appendChild(saveBtn);
-    } else {
-      tdAct.appendChild(el('span', { style: 'color:var(--muted);font-size:0.78rem' }, 'read-only'));
-    }
-    tr.appendChild(tdAct);
-    tbody.appendChild(tr);
-  });
-
-  table.appendChild(tbody);
-  box.appendChild(tableWrap(table));
-}
-
-async function renderAdvancedSection(root) {
-  const holder = el('div', { id: 'config-db-table' });
-  root.appendChild(holder);
-  renderConfigTable(state.advancedRows, true);
-}
 
 function renderSystemSection(root) {
   const table = el('table');
@@ -711,9 +641,6 @@ function renderSectionBody(sectionId) {
     case 'translation':
       renderTranslationSection(body);
       break;
-    case 'advanced':
-      renderAdvancedSection(body);
-      break;
     case 'system':
       renderSystemSection(card);
       body.appendChild(card);
@@ -730,8 +657,6 @@ function renderSubtabs() {
   SECTIONS.forEach((s) => {
     const b = el('button', { class: `subtab${s.id === state.active ? ' active' : ''}`, type: 'button' }, s.title);
     b.id = `subtab-${s.id}`;
-    // Advanced is an escape hatch for custom DB keys; hide it while there are none.
-    if (s.id === 'advanced' && !state.advancedRows.length) b.style.display = 'none';
     b.addEventListener('click', () => {
       state.active = s.id;
       renderSubtabs();
@@ -743,20 +668,15 @@ function renderSubtabs() {
 
 export async function loadConfig() {
   try {
-    const [data, configRows, transConfig] = await Promise.all([
+    const [data, transConfig] = await Promise.all([
       api('GET', '/api/settings'),
-      api('GET', '/api/config').catch(() => []),
       api('GET', '/api/translation').catch(() => null),
     ]);
     state.entries = new Map(data.settings.map((e) => [e.key, e]));
     state.system = data.system || [];
-    state.advancedRows = configRows.filter((c) => c.source === 'db');
     state.keyRejected = !!(transConfig && transConfig.key_rejected);
     if (state.active === 'providers' || !SECTIONS.some((s) => s.id === state.active)) {
       state.active = 'translation';
-    }
-    if (state.active === 'advanced' && !state.advancedRows.length) {
-      state.active = SECTIONS[0].id;
     }
     state.edited.clear();
     updateSaveBar();

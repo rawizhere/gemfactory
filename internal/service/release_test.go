@@ -131,33 +131,41 @@ func TestGetReleasesForMonthDedupAndGenderFilter(t *testing.T) {
 	repo := &mockReleaseRepo{byDateRange: releases}
 	svc := &ReleaseService{repo: repo, logger: slog.New(slog.DiscardHandler)}
 
-	all, err := svc.GetReleasesForMonth(context.Background(), "may-2024", false, false)
+	allList, err := svc.GetReleasesForMonth(context.Background(), "may-2024", false, false)
 	require.NoError(t, err)
+	all := allList.HTML()
 	require.Equal(t, 1, strings.Count(all, "<b>aespa</b>"), "expected dedup to keep single aespa line:\n%s", all)
 	require.Contains(t, all, "https://youtu.be/x1", "dedup must merge MV and Spotify links from duplicates")
 	require.Contains(t, all, "https://open.spotify.com/x1", "dedup must merge MV and Spotify links from duplicates")
 	require.Contains(t, all, "Releases for May 2024", "unexpected output header/content:\n%s", all)
 	require.Contains(t, all, "<b>Stray Kids</b>", "unexpected output header/content:\n%s", all)
 
-	female, err := svc.GetReleasesForMonth(context.Background(), "may-2024", true, false)
+	femaleList, err := svc.GetReleasesForMonth(context.Background(), "may-2024", true, false)
 	require.NoError(t, err)
+	female := femaleList.HTML()
 	require.NotContains(t, female, "Stray Kids", "female filter failed:\n%s", female)
 	require.Contains(t, female, "aespa", "female filter failed:\n%s", female)
 
-	male, err := svc.GetReleasesForMonth(context.Background(), "may-2024", false, true)
+	maleList, err := svc.GetReleasesForMonth(context.Background(), "may-2024", false, true)
 	require.NoError(t, err)
+	male := maleList.HTML()
 	require.NotContains(t, male, "aespa", "male filter failed:\n%s", male)
 	require.Contains(t, male, "Stray Kids", "male filter failed:\n%s", male)
 
 	repoEmpty := &mockReleaseRepo{}
 	emptySvc := &ReleaseService{repo: repoEmpty, logger: slog.New(slog.DiscardHandler)}
-	out, err := emptySvc.GetReleasesForMonth(context.Background(), "may-2024", false, false)
+	outList, err := emptySvc.GetReleasesForMonth(context.Background(), "may-2024", false, false)
 	require.NoError(t, err)
+	out := outList.HTML()
 	require.Contains(t, out, "No releases found", "expected empty message, got:\n%s", out)
 }
 
 func TestUpsertMatching(t *testing.T) {
 	day := time.Date(2024, time.May, 24, 0, 0, 0, 0, time.UTC)
+	save := func(svc *ReleaseService, repo *mockReleaseRepo, r *model.Release) error {
+		_, err := svc.upsert(context.Background(), r, repo.byArtist)
+		return err
+	}
 	newSvc := func(existing ...model.Release) (*ReleaseService, *mockReleaseRepo) {
 		repo := &mockReleaseRepo{byArtist: existing}
 		return &ReleaseService{repo: repo, logger: slog.New(slog.DiscardHandler)}, repo
@@ -166,7 +174,7 @@ func TestUpsertMatching(t *testing.T) {
 
 	t.Run("source match updates", func(t *testing.T) {
 		svc, repo := newSvc(base)
-		require.NoError(t, svc.Upsert(context.Background(), &model.Release{ArtistID: 1, Title: "New", AlbumName: "Other", Date: day, SourceURL: "https://x/1"}))
+		require.NoError(t, save(svc, repo, &model.Release{ArtistID: 1, Title: "New", AlbumName: "Other", Date: day, SourceURL: "https://x/1"}))
 		require.Empty(t, repo.created)
 		require.Len(t, repo.updated, 1)
 		require.Equal(t, "New", repo.updated[0].Title)
@@ -175,26 +183,26 @@ func TestUpsertMatching(t *testing.T) {
 		b := base
 		b.SourceURL, b.TitleTrack = "", "Hit"
 		svc, repo := newSvc(b)
-		require.NoError(t, svc.Upsert(context.Background(), &model.Release{ArtistID: 1, Title: "T", AlbumName: "Zzz", TitleTrack: "Hit", Date: day}))
+		require.NoError(t, save(svc, repo, &model.Release{ArtistID: 1, Title: "T", AlbumName: "Zzz", TitleTrack: "Hit", Date: day}))
 		require.Empty(t, repo.created)
 		require.Len(t, repo.updated, 1)
 	})
 	t.Run("placeholder skipped", func(t *testing.T) {
 		svc, repo := newSvc(base)
-		require.NoError(t, svc.Upsert(context.Background(), &model.Release{ArtistID: 1, Title: "Pre", AlbumName: "Album", Date: day}))
+		require.NoError(t, save(svc, repo, &model.Release{ArtistID: 1, Title: "Pre", AlbumName: "Album", Date: day}))
 		require.Empty(t, repo.created)
 		require.Empty(t, repo.updated)
 	})
 	t.Run("different date creates", func(t *testing.T) {
 		svc, repo := newSvc(base)
-		require.NoError(t, svc.Upsert(context.Background(), &model.Release{ArtistID: 1, Title: "Next", AlbumName: "Album Two", Date: day.AddDate(0, 0, 7)}))
+		require.NoError(t, save(svc, repo, &model.Release{ArtistID: 1, Title: "Next", AlbumName: "Album Two", Date: day.AddDate(0, 0, 7)}))
 		require.Len(t, repo.created, 1)
 		require.Empty(t, repo.updated)
 	})
 	t.Run("same-date duplicate dropped", func(t *testing.T) {
 		dup := model.Release{ReleaseID: 2, ArtistID: 1, Title: "Dup", AlbumName: "", MV: "https://youtu.be/a", Date: day}
 		svc, repo := newSvc(base, dup)
-		require.NoError(t, svc.Upsert(context.Background(), &model.Release{ArtistID: 1, Title: "New", AlbumName: "Album One", Date: day, SourceURL: "https://x/1"}))
+		require.NoError(t, save(svc, repo, &model.Release{ArtistID: 1, Title: "New", AlbumName: "Album One", Date: day, SourceURL: "https://x/1"}))
 		require.Equal(t, []int{2}, repo.deleted)
 		require.Equal(t, "https://youtu.be/a", repo.updated[0].MV)
 	})

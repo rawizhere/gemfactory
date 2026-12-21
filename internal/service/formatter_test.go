@@ -9,7 +9,7 @@ import (
 	"gemfactory/internal/model"
 )
 
-func TestFormatReleaseForTelegram(t *testing.T) {
+func TestReleaseLineHTML(t *testing.T) {
 	release := &model.Release{
 		Artist: &model.Artist{
 			Name: ("TWICE"),
@@ -21,7 +21,7 @@ func TestFormatReleaseForTelegram(t *testing.T) {
 		Date:       time.Date(2026, 2, 23, 0, 0, 0, 0, time.UTC),
 	}
 
-	result := FormatReleaseForTelegram(release)
+	result := newReleaseLine(release).HTML()
 
 	require.Contains(t, result, "<b>TWICE</b>", "expected artist name, got %s", result)
 	require.Contains(t, result, "With YOU-th", "expected album name, got %s", result)
@@ -37,7 +37,7 @@ func TestFormatReleaseForTelegram(t *testing.T) {
 		AlbumName:     ("Collab Single"),
 		Date:          time.Date(2026, 2, 23, 0, 0, 0, 0, time.UTC),
 	}
-	collabResult := FormatReleaseForTelegram(collabRelease)
+	collabResult := newReleaseLine(collabRelease).HTML()
 	require.Contains(t, collabResult, "<b>JVKE x JEON SOMI</b>", "expected collab display artist name, got %s", collabResult)
 }
 
@@ -90,4 +90,13 @@ func TestCleanLink(t *testing.T) {
 	for _, tt := range tests {
 		require.Equal(t, tt.want, CleanLink(tt.input), "CleanLink(%q)", tt.input)
 	}
+}
+
+func TestListHTMLEscapes(t *testing.T) {
+	releases := ReleaseList{Title: "Artist releases for <x>"}
+	require.Equal(t, "Artist releases for &lt;x&gt;:\n\nNo releases found", releases.HTML())
+
+	artists := ArtistList{Female: []string{"A & B", "IVE"}}
+	require.Equal(t, "<b>Female Artists:</b>\n<code>A &amp; B, IVE</code>\n\n<b>Male Artists:</b>\nempty\n\n"+
+		"Total Artists: 2\nFemale: 2\nMale: 0", artists.HTML())
 }

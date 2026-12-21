@@ -7,18 +7,57 @@ import (
 	"strings"
 )
 
-func escapeHTML(s string) string {
-	return html.EscapeString(s)
+// ReleaseLine is one release as the bot shows it, in plain text.
+type ReleaseLine struct {
+	Date    string // "02.01"
+	Artist  string
+	Detail  string // event, then the title track if it differs, joined with " | "
+	MV      string
+	Spotify string
 }
 
-func FormatReleaseForTelegram(release *model.Release) string {
+// ReleaseList is a titled list of releases for a text message or a widget.
+type ReleaseList struct {
+	Title string
+	Lines []ReleaseLine
+}
+
+// HTML renders the list as a Telegram message.
+func (l ReleaseList) HTML() string {
+	var sb strings.Builder
+	sb.WriteString(html.EscapeString(l.Title) + ":\n\n")
+	if len(l.Lines) == 0 {
+		sb.WriteString("No releases found")
+	}
+	for _, line := range l.Lines {
+		sb.WriteString(line.HTML() + "\n")
+	}
+	return sb.String()
+}
+
+// HTML renders the release as one line of a Telegram message.
+func (l ReleaseLine) HTML() string {
+	line := fmt.Sprintf("%s | <b>%s</b> | %s", l.Date, html.EscapeString(l.Artist), html.EscapeString(l.Detail))
+	var links []string
+	if l.MV != "" {
+		links = append(links, fmt.Sprintf("<a href=\"%s\">YT</a>", html.EscapeString(l.MV)))
+	}
+	if l.Spotify != "" {
+		links = append(links, fmt.Sprintf("<a href=\"%s\">SP</a>", html.EscapeString(l.Spotify)))
+	}
+	if len(links) > 0 {
+		line += " | " + strings.Join(links, " / ")
+	}
+	return line
+}
+
+func newReleaseLine(release *model.Release) ReleaseLine {
 	var artistName string
 	if release.DisplayArtist != "" {
 		artistName = release.DisplayArtist
 	} else if release.Artist != nil {
 		artistName = release.Artist.Name
 	}
-	artist := "<b>" + escapeHTML(artistName) + "</b>"
 
 	album := cleanReleaseString(release.AlbumName)
 	title := cleanReleaseString(release.Title)
@@ -49,30 +88,18 @@ func FormatReleaseForTelegram(release *model.Release) string {
 		mainEvent = album
 	}
 
-	secondary := ""
+	detail := mainEvent
 	if track != "" && !isTBA(track) && !strings.EqualFold(track, mainEvent) && !strings.EqualFold(track, album) {
-		secondary = track
+		detail += " | " + track
 	}
 
-	dateStr := release.Date.Format("02.01")
-	line := fmt.Sprintf("%s | %s | %s", dateStr, artist, escapeHTML(mainEvent))
-
-	if secondary != "" {
-		line += " | " + escapeHTML(secondary)
+	line := ReleaseLine{Date: release.Date.Format("02.01"), Artist: artistName, Detail: detail}
+	if release.MV != "N/A" {
+		line.MV = release.MV
 	}
-
-	var links []string
-	if release.MV != "" && release.MV != "N/A" {
-		links = append(links, fmt.Sprintf("<a href=\"%s\">YT</a>", release.MV))
+	if release.Spotify != "N/A" {
+		line.Spotify = release.Spotify
 	}
-	if release.Spotify != "" && release.Spotify != "N/A" {
-		links = append(links, fmt.Sprintf("<a href=\"%s\">SP</a>", release.Spotify))
-	}
-
-	if len(links) > 0 {
-		line += " | " + strings.Join(links, " / ")
-	}
-
 	return line
 }
 

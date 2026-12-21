@@ -70,7 +70,7 @@ func nearestYear(month int, now time.Time) int {
 	return now.Year()
 }
 
-func (s *ReleaseService) GetReleasesForMonth(ctx context.Context, month string, femaleOnly, maleOnly bool) (string, error) {
+func (s *ReleaseService) GetReleasesForMonth(ctx context.Context, month string, femaleOnly, maleOnly bool) (ReleaseList, error) {
 	month = strings.ToLower(month)
 
 	var year int
@@ -100,7 +100,7 @@ func (s *ReleaseService) GetReleasesForMonth(ctx context.Context, month string, 
 
 	allReleases, err := s.repo.GetByDateRange(ctx, startDate, endDate)
 	if err != nil {
-		return "", fmt.Errorf("failed to get releases for %s: %w", month, err)
+		return ReleaseList{}, fmt.Errorf("failed to get releases for %s: %w", month, err)
 	}
 
 	var releases []model.Release
@@ -108,19 +108,6 @@ func (s *ReleaseService) GetReleasesForMonth(ctx context.Context, month string, 
 		if gender == "" || (release.Artist != nil && strings.ToLower(string(release.Artist.Gender)) == gender) {
 			releases = append(releases, release)
 		}
-	}
-
-	var result strings.Builder
-	monthName := time.Month(model.MonthNumber(month)).String()
-	if year > 0 {
-		fmt.Fprintf(&result, "Releases for %s %d:\n\n", monthName, year)
-	} else {
-		fmt.Fprintf(&result, "Releases for %s:\n\n", monthName)
-	}
-
-	if len(releases) == 0 {
-		result.WriteString("No releases found")
-		return result.String(), nil
 	}
 
 	// Deduplicate releases for the same artist on the same date with matching album/title
@@ -168,25 +155,11 @@ func (s *ReleaseService) GetReleasesForMonth(ctx context.Context, month string, 
 		}
 	}
 
+	list := ReleaseList{Title: fmt.Sprintf("Releases for %s %d", startDate.Month(), year)}
 	for _, k := range orderedKeys {
-		line := FormatReleaseForTelegram(dedupMap[k])
-		result.WriteString(line + "\n")
+		list.Lines = append(list.Lines, newReleaseLine(dedupMap[k]))
 	}
-
-	return result.String(), nil
-}
-
-// Upsert saves a scraped release, merging it into an existing row of the same artist when one matches.
-func (s *ReleaseService) Upsert(ctx context.Context, release *model.Release) error {
-	if err := s.validateRelease(release); err != nil {
-		return err
-	}
-	existing, err := s.repo.GetByArtistID(ctx, release.ArtistID)
-	if err != nil {
-		return fmt.Errorf("failed to check for existing release: %w", err)
-	}
-	_, err = s.upsert(ctx, release, existing)
-	return err
+	return list, nil
 }
 
 var genericTitles = []string{
@@ -439,26 +412,17 @@ func (s *ReleaseService) parseReleases(ctx context.Context, releases iter.Seq2[s
 	return savedCount, nil
 }
 
-func (s *ReleaseService) GetByArtist(ctx context.Context, artistName string) (string, error) {
+func (s *ReleaseService) GetByArtist(ctx context.Context, artistName string) (ReleaseList, error) {
 	releases, err := s.repo.GetByArtist(ctx, artistName)
 	if err != nil {
-		return "", fmt.Errorf("failed to get releases for artist %s: %w", artistName, err)
+		return ReleaseList{}, fmt.Errorf("failed to get releases for artist %s: %w", artistName, err)
 	}
 
-	var result strings.Builder
-	fmt.Fprintf(&result, "Artist releases for %s:\n\n", artistName)
-
-	if len(releases) == 0 {
-		result.WriteString("No releases found")
-		return result.String(), nil
+	list := ReleaseList{Title: "Artist releases for " + artistName}
+	for i := range releases {
+		list.Lines = append(list.Lines, newReleaseLine(&releases[i]))
 	}
-
-	for _, release := range releases {
-		line := FormatReleaseForTelegram(&release)
-		result.WriteString(line + "\n")
-	}
-
-	return result.String(), nil
+	return list, nil
 }
 
 var staticAliases = map[string]string{

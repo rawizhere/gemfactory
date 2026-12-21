@@ -14,7 +14,6 @@ ARG CACHEBUST=1
 RUN apk upgrade --no-cache && apk add --no-cache \
     ca-certificates \
     tzdata \
-    postgresql-client \
     freetype \
     ffmpeg \
     python3 \
@@ -53,11 +52,8 @@ ENV PATH="/app/bin:${PATH}"
 WORKDIR /app
 
 COPY --from=builder --chown=app:app /app/gemfactory ./
-COPY --chown=app:app deployments/start.sh ./start.sh
 
-RUN chmod +x ./start.sh ./gemfactory \
-    && mkdir -p /app/data /app/logs \
-    && chown -R app:app /app/data /app/logs
+RUN mkdir -p /app/data && chown app:app /app/data
 
 USER app
 
@@ -65,4 +61,4 @@ WORKDIR /app
 
 EXPOSE 9090
 
-CMD ["/app/start.sh"]
+CMD ["/app/gemfactory"]

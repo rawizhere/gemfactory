@@ -13,24 +13,21 @@ import (
 
 	"gemfactory/internal/config"
 	"gemfactory/internal/model"
-	"gemfactory/internal/service"
 	"gemfactory/internal/telegram"
 )
 
 type Manager struct {
-	releaseService    *service.ReleaseService
 	logger            *slog.Logger
 	config            *config.Config
 	tg                *telegram.Client
 	allMonthsKeyboard telego.InlineKeyboardMarkup
 }
 
-func NewManager(releaseService *service.ReleaseService, tg *telegram.Client, config *config.Config, logger *slog.Logger) *Manager {
+func NewManager(tg *telegram.Client, config *config.Config, logger *slog.Logger) *Manager {
 	k := &Manager{
-		releaseService: releaseService,
-		tg:             tg,
-		logger:         logger,
-		config:         config,
+		tg:     tg,
+		logger: logger,
+		config: config,
 	}
 
 	k.initAllMonthsKeyboard()
@@ -79,28 +76,6 @@ func (k *Manager) GetMainKeyboard() *telego.InlineKeyboardMarkup {
 
 func (k *Manager) GetAllMonthsKeyboard() *telego.InlineKeyboardMarkup {
 	return &k.allMonthsKeyboard
-}
-
-// HandleMonthCallback shows releases for the "month_<name>" callback data.
-func (k *Manager) HandleMonthCallback(ctx context.Context, callback *telego.CallbackQuery) error {
-	if callback.Message == nil {
-		return fmt.Errorf("callback query message is nil")
-	}
-	chatID := callback.Message.GetChat().ID
-
-	month := strings.TrimPrefix(callback.Data, "month_")
-	releases, err := k.releaseService.GetReleasesForMonth(ctx, month, false, false)
-	if err != nil {
-		k.logger.Error("Failed to get releases for month", slog.String("month", month), slog.Any("error", err))
-		return fmt.Errorf("failed to get releases for month %s: %w", month, err)
-	}
-
-	response := releases
-	if response == "" {
-		response = fmt.Sprintf("No releases found for %s.", month)
-	}
-
-	return k.tg.SendMessageWithMarkup(ctx, chatID, response, k.GetMainKeyboard())
 }
 
 // HandleAllMonthsCallback switches the inline keyboard to the full month grid.

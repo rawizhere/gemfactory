@@ -14,10 +14,6 @@ type countingRepo struct {
 	loads  int
 }
 
-func (r *countingRepo) Get(context.Context, string) (*model.Config, error) {
-	panic("reads must hit the cache")
-}
-
 func (r *countingRepo) GetAll(context.Context) ([]model.Config, error) {
 	r.loads++
 	out := make([]model.Config, 0, len(r.values))

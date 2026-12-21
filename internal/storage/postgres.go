@@ -42,13 +42,6 @@ func NewPostgres(ctx context.Context, databaseURL string, logger *slog.Logger) (
 
 		candidate := bun.NewDB(sqldb, pgdialect.New())
 
-		initCtx, initCancel := context.WithTimeout(ctx, 5*time.Second)
-		_, err = candidate.ExecContext(initCtx, "SET search_path TO gemfactory, public")
-		initCancel()
-		if err != nil {
-			logger.Warn("Failed to set search_path", slog.Any("error", err))
-		}
-
 		if logger.Enabled(context.Background(), slog.LevelDebug) {
 			candidate = candidate.WithQueryHook(debugQueryHook{logger: logger})
 		}
