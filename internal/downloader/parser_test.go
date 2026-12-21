@@ -280,3 +280,13 @@ func TestVariantSuffixQuality(t *testing.T) {
 	reqHQ := ClipRequest{HQ: true, Quality: "720p"}
 	require.Equal(t, "-hq", variantSuffix(reqHQ))
 }
+
+func TestParseClipArgsRejectsOptionAsURL(t *testing.T) {
+	for _, arg := range []string{
+		"--update-to=httpevil/r@youtu.be/AAAAAAAAAAA",
+		"--exec=id;#https://youtu.be/AAAAAAAAAAA",
+	} {
+		_, err := ParseClipArgs([]string{arg, "0:01", "0:05"})
+		require.Error(t, err, arg)
+	}
+}

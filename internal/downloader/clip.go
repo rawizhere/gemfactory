@@ -192,7 +192,7 @@ func (s *Service) downloadOnce(ctx context.Context, o dlOpts) error {
 	if o.infoJSONPath != "" {
 		args = append(args, "--load-info-json", o.infoJSONPath, "-o", baseOut+".%(ext)s")
 	} else {
-		args = append(args, "-o", baseOut+".%(ext)s", o.req.URL)
+		args = append(args, "-o", baseOut+".%(ext)s", "--", o.req.URL)
 	}
 
 	cmd := exec.CommandContext(ctx, bin, args...)

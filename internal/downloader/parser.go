@@ -61,11 +61,12 @@ func ParseClipArgs(args []string) (*ParsedCommand, error) {
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
 		switch {
-		case strings.Contains(arg, "http"):
+		case strings.HasPrefix(arg, "http://") || strings.HasPrefix(arg, "https://"):
 			if url == "" {
-				url = strings.TrimSpace(arg)
+				url = arg
 			}
-			// Extra URL-like tokens (e.g. Telegram link previews) are ignored.
+		case strings.Contains(arg, "http"):
+			// Other URL-like tokens (link previews, "--opt=http...") never reach yt-dlp.
 		case arg == "-q" || arg == "-quality":
 			if i+1 < len(args) {
 				next := strings.TrimSpace(args[i+1])
