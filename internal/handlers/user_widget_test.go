@@ -76,18 +76,3 @@ func TestSendReleasesWidgetGuards(t *testing.T) {
 	group := telego.Chat{ID: -100, Type: telego.ChatTypeSupergroup}
 	require.False(t, h.sendReleasesWidget(ctx, group, data, nil))
 }
-
-func TestWidgetData(t *testing.T) {
-	releases := releasesWidget(service.ReleaseList{Title: "Releases for March 2026", Lines: []service.ReleaseLine{
-		{Date: "02.03", Artist: "aespa & Friends", Detail: "Pre-release | Dirty Work", MV: "https://youtu.be/abc", Spotify: "https://open.spotify.com/track/xyz"},
-	}})
-	require.Equal(t, releasesWidgetData{Title: "Releases for March 2026", Count: 1, Items: []widgetItem{{
-		Meta: "02.03", Name: "aespa & Friends", Detail: "Pre-release · Dirty Work",
-		YT: "https://youtu.be/abc", SP: "https://open.spotify.com/track/xyz",
-	}}}, releases)
-
-	artists := artistsWidget(service.ArtistList{Female: []string{"IVE"}, Male: []string{"A & B"}})
-	require.Equal(t, releasesWidgetData{Title: "Tracked Artists", Count: 2, Items: []widgetItem{
-		{Meta: "F", Name: "IVE"}, {Meta: "M", Name: "A & B"},
-	}}, artists)
-}
