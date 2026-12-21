@@ -544,7 +544,7 @@ func (s *Service) downloadSubtitlesWithRetry(ctx context.Context, job *Job, lang
 		"--sub-format", "vtt",
 		"--skip-download",
 		"-o", filepath.Join(filepath.Dir(fullVTT), "fullsubs_"+job.VideoID),
-		job.Request.URL,
+		"--", job.Request.URL,
 	)
 
 	var lastErr error
@@ -869,7 +869,7 @@ func (s *Service) ExtractMetadata(ctx context.Context, url, videoID, cookieFile 
 		"--write-info-json",
 		"--skip-download",
 		"-o", base,
-		url,
+		"--", url,
 	)
 
 	cmd := exec.CommandContext(ctx, bin, args...)
