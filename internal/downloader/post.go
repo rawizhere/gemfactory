@@ -278,7 +278,7 @@ func (s *Service) fetchTweet(ctx context.Context, id, rawURL, cookieFile string)
 	if runErr != nil {
 		return nil, fmt.Errorf("yt-dlp: %w: %s", runErr, truncate(stderr.String(), 2000))
 	}
-	return nil, fmt.Errorf("X returned no data: the post is deleted or hidden")
+	return nil, fmt.Errorf("no data from X: the post is deleted or hidden")
 }
 
 // findTweet returns the post with the given ID from anywhere in an X API response, or nil.
