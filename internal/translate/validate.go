@@ -5,6 +5,8 @@ import (
 	"regexp"
 	"strings"
 	"unicode"
+
+	"gemfactory/internal/format"
 )
 
 // checkTarget fails when more than a quarter of the lines stayed out of targetLang (refusals, untranslated output).
@@ -188,8 +190,5 @@ var bracketGroupRe = regexp.MustCompile(`\[[^]]*\]`)
 var interjectionRe = regexp.MustCompile(`^[-–—!?.\s]*[A-Za-z]{1,5}[-–—!?.\s]*$`)
 
 func truncate(s string, n int) string {
-	if len(s) <= n {
-		return s
-	}
-	return s[:n] + "...(truncated)"
+	return format.Truncate(s, n, "...(truncated)")
 }

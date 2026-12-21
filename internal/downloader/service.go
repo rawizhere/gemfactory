@@ -6,12 +6,14 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	"log/slog"
 
+	"gemfactory/internal/format"
 	"gemfactory/internal/model"
 	"gemfactory/internal/settings"
 )
@@ -199,7 +201,7 @@ func (s *Service) SubmitWithCallbacks(ctx context.Context, req ClipRequest, cbs 
 		}
 	}
 	s.jobs[job.ID] = job
-	s.order = append(s.order, job.ID)
+	s.order = append(slices.DeleteFunc(s.order, func(id string) bool { return id == job.ID }), job.ID)
 	if cbs != nil {
 		job.callbacks = cbs
 	}
@@ -797,8 +799,8 @@ func mustParsePair(start, end string) (float64, float64) {
 // FriendlyError converts raw internal error text into a short actionable Telegram message.
 func FriendlyError(raw string) string {
 	switch {
-	case strings.Contains(raw, "Sign in to confirm you're not a bot"),
-		strings.Contains(raw, "Sign in to confirm you are not a bot"):
+	// The apostrophe in "you're" varies between yt-dlp messages.
+	case strings.Contains(raw, "Sign in to confirm you") && strings.Contains(raw, "not a bot"):
 		return "YouTube requires authentication from this server. Add youtube.com cookies in the web panel and try again."
 
 	case strings.Contains(raw, "No supported JavaScript runtime"):
@@ -835,17 +837,10 @@ func FriendlyError(raw string) string {
 		return "YouTube rate limit reached. Please try again later."
 
 	default:
-		msg := strings.TrimSpace(raw)
-		if len(msg) > 300 {
-			msg = msg[:300] + "..."
-		}
-		return "Error: " + msg
+		return "Error: " + format.Truncate(strings.TrimSpace(raw), 300, "...")
 	}
 }
 
 func truncate(s string, n int) string {
-	if len(s) <= n {
-		return s
-	}
-	return s[:n] + "...(truncated)"
+	return format.Truncate(s, n, "...(truncated)")
 }

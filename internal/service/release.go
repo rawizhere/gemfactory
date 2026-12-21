@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"gemfactory/internal/model"
 	"gemfactory/internal/scraper"
@@ -25,6 +26,9 @@ type ReleaseService struct {
 	mu         sync.Mutex
 	lastParse  atomic.Pointer[ParseResult]
 }
+
+// ErrParseRunning means another scraper run holds the lock; the new run did nothing.
+var ErrParseRunning = errors.New("a release scrape is already running")
 
 // ParseResult is the outcome of the latest scraper run, shown in the web panel header.
 type ParseResult struct {
@@ -328,7 +332,9 @@ func (s *ReleaseService) validateRelease(release *model.Release) error {
 }
 
 func (s *ReleaseService) ParseReleasesForMonth(ctx context.Context, monthName string) (int, error) {
-	s.mu.Lock()
+	if !s.mu.TryLock() {
+		return 0, ErrParseRunning
+	}
 	defer s.mu.Unlock()
 
 	month, year := resolveMonthYear(monthName)
@@ -339,7 +345,9 @@ func (s *ReleaseService) ParseReleasesForMonth(ctx context.Context, monthName st
 }
 
 func (s *ReleaseService) ParseReleasesForYear(ctx context.Context, year string) (int, error) {
-	s.mu.Lock()
+	if !s.mu.TryLock() {
+		return 0, ErrParseRunning
+	}
 	defer s.mu.Unlock()
 
 	s.logger.Info("Starting to parse releases for year", slog.String("year", year))

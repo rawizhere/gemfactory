@@ -9,7 +9,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode/utf8"
 
 	"log/slog"
 
@@ -17,6 +16,7 @@ import (
 	"github.com/mymmrac/telego/telegoutil"
 
 	"gemfactory/internal/downloader"
+	"gemfactory/internal/format"
 	"gemfactory/internal/settings"
 	"gemfactory/internal/telegram"
 )
@@ -172,7 +172,20 @@ func (h *ClipHandlers) handleClipCommand(ctx context.Context, message *telego.Me
 		_ = h.TG.SendMessage(ctx, chatID, "Error: "+html.EscapeString(err.Error()))
 		return
 	}
+	if h.tooManyClips(ctx, chatID, len(parsed.Intervals)) {
+		return
+	}
 	h.submitParsed(ctx, message, parsed, gif, subs, audioOnly)
+}
+
+// tooManyClips tells the user when one message asks for more clips than CLIP_MAX_INTERVALS.
+func (h *ClipHandlers) tooManyClips(ctx context.Context, chatID int64, n int) bool {
+	limit := h.Services.Settings.Int(ctx, settings.ClipMaxIntervals)
+	if n <= limit {
+		return false
+	}
+	_ = h.TG.SendMessage(ctx, chatID, fmt.Sprintf("Error: %d clips requested, maximum is %d per message", n, limit))
+	return true
 }
 
 // Implicit handles command-less messages detected as implicit clip/subs requests.
@@ -183,6 +196,13 @@ func (h *ClipHandlers) Implicit(ctx context.Context, message *telego.Message) {
 	cmds := downloader.DetectImplicitClips(message.Text)
 	if cmds == nil {
 		h.DirectLink(ctx, message, downloader.ExtractFirstURL(message.Text))
+		return
+	}
+	total := 0
+	for _, parsed := range cmds {
+		total += len(parsed.Intervals)
+	}
+	if h.tooManyClips(ctx, message.Chat.ID, total) {
 		return
 	}
 	for _, parsed := range cmds {
@@ -904,20 +924,10 @@ func encodeClipWidgetData(rawURL string, queued bool) string {
 	return string(b)
 }
 
+// truncateUTF8 cuts s to at most maxBytes, the ellipsis included.
 func truncateUTF8(s string, maxBytes int) string {
 	if len(s) <= maxBytes {
 		return s
 	}
-	if maxBytes <= 3 {
-		for len(s) > maxBytes {
-			_, size := utf8.DecodeLastRuneInString(s)
-			s = s[:len(s)-size]
-		}
-		return s
-	}
-	s = s[:maxBytes-3]
-	for !utf8.ValidString(s) && len(s) > 0 {
-		s = s[:len(s)-1]
-	}
-	return s + "..."
+	return format.Truncate(s, max(maxBytes-3, 0), "...")
 }

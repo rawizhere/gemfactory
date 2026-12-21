@@ -64,7 +64,6 @@ func (h *UserHandlers) Help(ctx context.Context, message *telego.Message) {
 		"/month [month] [year] [-f|-m] - Releases for a month\n" +
 		"<code>/search</code> &lt;artist&gt; - Search releases by artist\n" +
 		"/artists - List tracked artists\n" +
-		"/metrics - Show system metrics\n" +
 		"\nDirect links: Send TikTok, YouTube Shorts, Instagram or X posts (photos and videos) directly.\n" +
 		"Topic help: <code>/help clip</code>, <code>/help subs</code>, etc.\n\n" +
 		fmt.Sprintf("Admin: @%s", h.Config.AdminUsername)
@@ -167,20 +166,6 @@ func (h *UserHandlers) Search(ctx context.Context, message *telego.Message) {
 		return
 	}
 	_ = h.TG.SendMessage(ctx, message.Chat.ID, response)
-}
-
-func (h *UserHandlers) Metrics(ctx context.Context, message *telego.Message) {
-	fCount, mCount, tCount, _ := h.Services.Artist.GetCounts(ctx)
-	rCount, _ := h.Services.Release.GetTotalReleaseCount(ctx)
-
-	text := fmt.Sprintf("<b>GemFactory Metrics:</b>\n\n"+
-		"Total Artists: %d\n"+
-		"Female: %d\n"+
-		"Male: %d\n\n"+
-		"Total Releases: %d",
-		tCount, fCount, mCount, rCount)
-
-	_ = h.TG.SendMessage(ctx, message.Chat.ID, text)
 }
 
 func (h *UserHandlers) sendReleasesWidget(ctx context.Context, message *telego.Message, data releasesWidgetData, markup telego.ReplyMarkup) bool {

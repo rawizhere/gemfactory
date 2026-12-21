@@ -2,6 +2,7 @@ package worker
 
 import (
 	"context"
+	"errors"
 	"strconv"
 	"time"
 
@@ -57,34 +58,26 @@ func (w *ReleaseChecker) Start(ctx context.Context) {
 
 func (w *ReleaseChecker) checkReleases(ctx context.Context) {
 	now := time.Now()
-	currentYear := now.Format("2006")
-	w.logger.Info("Checking releases for current year via REST...", slog.String("year", currentYear))
+	years := []int{now.Year()}
+	if now.Month() == time.January {
+		years = append(years, now.Year()-1) // late backfills
+	}
+	if now.Month() >= time.October {
+		years = append(years, now.Year()+1) // early comebacks
+	}
 
 	var parseErr error
-	if _, err := w.releaseService.ParseReleasesForYear(ctx, currentYear); err != nil {
-		w.logger.Error("Failed to check releases for current year", slog.String("year", currentYear), slog.Any("error", err))
-		parseErr = err
-	} else {
-		w.logger.Info("Current year release check completed", slog.String("year", currentYear))
-	}
-
-	// In January, check previous year to catch late backfills
-	if now.Month() == time.January {
-		prevYear := strconv.Itoa(now.Year() - 1)
-		w.logger.Info("Checking releases for previous year backfills...", slog.String("year", prevYear))
-		if _, err := w.releaseService.ParseReleasesForYear(ctx, prevYear); err != nil && parseErr == nil {
-			w.logger.Warn("Failed to check releases for previous year", slog.String("year", prevYear), slog.Any("error", err))
-			parseErr = err
+	for _, year := range years {
+		_, err := w.releaseService.ParseReleasesForYear(ctx, strconv.Itoa(year))
+		if errors.Is(err, service.ErrParseRunning) {
+			w.logger.Info("Release check skipped, another scrape is running")
+			return
 		}
-	}
-
-	// In Q4 (Oct, Nov, Dec), check next year for early comebacks
-	if now.Month() >= time.October {
-		nextYear := strconv.Itoa(now.Year() + 1)
-		w.logger.Info("Checking releases for next year...", slog.String("year", nextYear))
-		if _, err := w.releaseService.ParseReleasesForYear(ctx, nextYear); err != nil && parseErr == nil {
-			w.logger.Warn("Failed to check releases for next year", slog.String("year", nextYear), slog.Any("error", err))
-			parseErr = err
+		if err != nil {
+			w.logger.Error("Failed to check releases", slog.Int("year", year), slog.Any("error", err))
+			if parseErr == nil {
+				parseErr = err
+			}
 		}
 	}
 

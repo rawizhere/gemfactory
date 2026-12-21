@@ -18,6 +18,7 @@ const SECTIONS = [
       FIELD('TG_FILE_LIMIT_MB', 'Telegram File Limit', 'number', { min: 1, max: 2048, unit: 'MB', hint: 'Larger clips are rejected with a "shorter interval" error' }),
       FIELD('CLIP_MAX_DURATION_SECONDS', 'Max Clip Length', 'number', { min: 5, max: 3600, unit: 'sec', hint: 'Standard quality limit; end past video length clamps to the end' }),
       FIELD('CLIP_MAX_DURATION_HQ_SECONDS', 'Max HQ Clip Length', 'number', { min: 5, max: 600, unit: 'sec', hint: 'Limit for hq clips' }),
+      FIELD('CLIP_MAX_INTERVALS', 'Max Clips per Message', 'number', { min: 1, max: 50, hint: 'Messages with more timecode pairs are rejected' }),
       FIELD('YTDLP_PROXY', 'yt-dlp Proxy', 'text', { placeholder: 'socks5://host:port (empty = direct)', hint: 'Applies to new yt-dlp processes' }),
       FIELD('YTDLP_CDN_STRATEGY', 'YouTube CDN Strategy', 'select', {
         options: [

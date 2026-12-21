@@ -44,7 +44,6 @@ func BotCommands() []telego.SetMyCommandsParams {
 		{Command: "month", Description: "View releases for a month"},
 		{Command: "search", Description: "Search releases by artist"},
 		{Command: "artists", Description: "List tracked artists"},
-		{Command: "metrics", Description: "Show system metrics"},
 	}
 	media := []telego.BotCommand{
 		{Command: "clip", Description: "Download a video clip"},

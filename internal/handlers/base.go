@@ -31,12 +31,16 @@ func NewBaseHandler(services *service.Services, config *config.Config, keyboard 
 	}
 }
 
-func (h *BaseHandler) IsAdmin(user *telego.User) bool {
-	if user == nil || user.Username == "" {
+// IsAdmin matches the learned admin user ID; the username counts only until that ID is known.
+func (h *BaseHandler) IsAdmin(ctx context.Context, user *telego.User) bool {
+	if user == nil {
 		return false
 	}
 	adminUser := strings.TrimPrefix(h.Config.AdminUsername, "@")
-	return strings.EqualFold(user.Username, adminUser)
+	if id := h.Services.Settings.AdminID(ctx, adminUser); id != 0 {
+		return user.ID == id
+	}
+	return user.Username != "" && strings.EqualFold(user.Username, adminUser)
 }
 
 func (h *BaseHandler) HandleError(ctx context.Context, chatID int64, err error, userMessage string) {
