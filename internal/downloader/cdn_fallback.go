@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"os/exec"
 	"slices"
 	"strings"
 	"time"
@@ -206,7 +205,7 @@ func (s *Service) fetchInfoJSON(ctx context.Context, o dlOpts) ([]byte, error) {
 		args = append(args, fallbackFetchArgs()...)
 	}
 	args = append(args, "--", o.req.URL)
-	out, err := exec.CommandContext(ctx, bin, args...).Output()
+	out, err := command(ctx, bin, args...).Output()
 	if err != nil {
 		return nil, fmt.Errorf("yt-dlp -J failed: %w", err)
 	}

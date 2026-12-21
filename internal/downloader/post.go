@@ -11,7 +11,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"os/exec"
 	"path"
 	"path/filepath"
 	"regexp"
@@ -258,7 +257,7 @@ func (s *Service) fetchTweet(ctx context.Context, id, rawURL, cookieFile string)
 
 	// Without --use-extractors yt-dlp would also follow links found in the post.
 	args := append(s.baseYTDLPArgs(ctx, cookieFile), "--ignore-no-formats-error", "--write-pages", "--use-extractors", "twitter", "-J", "--", rawURL)
-	cmd := exec.CommandContext(ctx, bin, args...)
+	cmd := command(ctx, bin, args...)
 	cmd.Dir = dir
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
@@ -368,7 +367,7 @@ func (s *Service) fetchInstagramPost(ctx context.Context, rawURL, cookieFile str
 		return nil, err
 	}
 	args := append(s.baseYTDLPArgs(ctx, cookieFile), "--ignore-no-formats-error", "-J", "--", rawURL)
-	cmd := exec.CommandContext(ctx, bin, args...)
+	cmd := command(ctx, bin, args...)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
@@ -417,7 +416,7 @@ func (s *Service) downloadInfoJSON(ctx context.Context, info json.RawMessage, ba
 		"--load-info-json", infoPath,
 		"-o", base+".%(ext)s",
 	)
-	if out, err := exec.CommandContext(ctx, bin, args...).CombinedOutput(); err != nil {
+	if out, err := command(ctx, bin, args...).CombinedOutput(); err != nil {
 		return "", fmt.Errorf("yt-dlp: %w: %s", err, truncate(string(out), 2000))
 	}
 	return base + ".mp4", nil
