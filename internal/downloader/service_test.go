@@ -85,6 +85,11 @@ func TestFriendlyError(t *testing.T) {
 			want: "No JavaScript runtime (deno/node) available for yt-dlp. Rebuild the image: docker compose build.",
 		},
 		{
+			name: "X post behind login",
+			raw:  "post lookup failed: yt-dlp: exit status 1: ERROR: [twitter] 1: NSFW tweet requires authentication. Use --cookies",
+			want: "X shows this post only to signed-in users. Add x.com cookies in the web panel and try again.",
+		},
+		{
 			name: "private video",
 			raw:  "ERROR: Private video. Sign in if you've been granted access",
 			want: "Video is private or members-only. Cookies from an authorized account are required.",
