@@ -53,7 +53,7 @@ func (r *Router) RegisterRoutes(bh *th.BotHandler) {
 		{"month", func(ctx *th.Context, m telego.Message) error { r.handlers.User.Month(ctx, &m); return nil }},
 		{"search", func(ctx *th.Context, m telego.Message) error { r.handlers.User.Search(ctx, &m); return nil }},
 		{"artists", func(ctx *th.Context, m telego.Message) error { r.handlers.User.Artists(ctx, &m); return nil }},
-		{"metrics", func(ctx *th.Context, m telego.Message) error { r.handlers.User.Metrics(ctx, &m); return nil }},
+		{"metrics", func(ctx *th.Context, m telego.Message) error { r.handlers.Admin.Metrics(ctx, &m); return nil }},
 		{"admin", func(ctx *th.Context, m telego.Message) error { r.handlers.Admin.Admin(ctx, &m); return nil }},
 		{"add_artist", func(ctx *th.Context, m telego.Message) error { r.handlers.Admin.AddArtist(ctx, &m); return nil }},
 		{"remove_artist", func(ctx *th.Context, m telego.Message) error { r.handlers.Admin.RemoveArtist(ctx, &m); return nil }},
@@ -121,7 +121,7 @@ func (r *Router) RegisterRoutes(bh *th.BotHandler) {
 	})
 }
 
-// rememberAdmin stores the admin chat id from private admin messages, then continues the chain.
+// rememberAdmin stores the admin user ID from the first private admin message, then continues the chain.
 func (r *Router) rememberAdmin() th.Handler {
 	return func(ctx *th.Context, update telego.Update) error {
 		m := update.Message
@@ -132,11 +132,20 @@ func (r *Router) rememberAdmin() th.Handler {
 		if !strings.EqualFold(m.From.Username, admin) {
 			return ctx.Next(update)
 		}
-		chatID := strconv.FormatInt(m.Chat.ID, 10)
-		if r.services.Settings.Value(ctx.Context(), settings.AdminChatID) != chatID {
-			if err := r.services.Settings.Set(ctx.Context(), settings.AdminChatID.Name, chatID); err != nil {
+		p := r.services.Settings
+		switch id := p.AdminID(ctx.Context(), admin); {
+		case id == 0:
+			// The owner is written last, so a half-stored pair keeps the username check.
+			err := p.Set(ctx.Context(), settings.AdminChatID.Name, strconv.FormatInt(m.From.ID, 10))
+			if err == nil {
+				err = p.Set(ctx.Context(), settings.AdminChatOwner.Name, admin)
+			}
+			if err != nil {
 				r.logger.Warn("Failed to store admin chat id", slog.Any("error", err))
 			}
+		case id != m.From.ID:
+			r.logger.Warn("Admin username is used by another account, access denied",
+				slog.Int64("user_id", m.From.ID), slog.Int64("admin_id", id))
 		}
 		return ctx.Next(update)
 	}

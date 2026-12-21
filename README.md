@@ -30,8 +30,10 @@ Telegram bot for tracking music releases and downloading media clips.
 - `/remove_artist [name]` - Remove artist from list
 - `/admin` - Admin panel entry
 - `/metrics` - Bot metrics
-- `/parse [month/year]` - Parse releases for specific month/year
+- `/parse [month] [year]` - Parse releases for specific month/year
 - `/export` - Export all artists
+
+The bot remembers the Telegram user ID of the first `ADMIN_USERNAME` account that writes to it in private and checks that ID from then on. To move the admin role to another account with the same username, delete the `ADMIN_CHAT_OWNER` row from `gemfactory.config` and restart the bot.
 
 ## Project Structure
 

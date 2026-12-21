@@ -223,3 +223,15 @@ func TestFindExistingIgnoresEmptyTracks(t *testing.T) {
 	other := &model.Release{Title: "Other Y", AlbumName: "Other Y", Date: day, SourceURL: "https://x/2"}
 	require.Nil(t, findExisting(existing, other))
 }
+
+func TestParseReleasesRejectsParallelRun(t *testing.T) {
+	s := NewReleaseService(&mockReleaseRepo{}, nil, nil, slog.New(slog.DiscardHandler))
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	_, err := s.ParseReleasesForMonth(context.Background(), "march-2026")
+	require.ErrorIs(t, err, ErrParseRunning)
+	_, err = s.ParseReleasesForYear(context.Background(), "2026")
+	require.ErrorIs(t, err, ErrParseRunning)
+	require.Nil(t, s.LastParse(), "a skipped run is not recorded")
+}
