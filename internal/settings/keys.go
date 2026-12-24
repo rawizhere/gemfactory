@@ -9,14 +9,13 @@ import (
 	"gemfactory/internal/config"
 )
 
-// Key names a config value with its default and the rules for its value; the web panel builds its fields from them.
 type Key struct {
 	Name     string
 	Def      string
-	Masked   bool               // API-key style value, shown masked
-	Range    *Range             // integer value within these bounds
-	Options  []string           // the only allowed values
-	Validate func(string) error // any other rule
+	Masked   bool // API-key style value, shown masked
+	Range    *Range
+	Options  []string
+	Validate func(string) error
 }
 
 // Range is an inclusive integer range.

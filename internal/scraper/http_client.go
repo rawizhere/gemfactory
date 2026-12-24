@@ -25,7 +25,7 @@ type HTTPClient struct {
 	nextAt     time.Time // earliest time the next request may start, guarded by mu
 	mu         sync.Mutex
 	userAgents func(context.Context) []string
-	agents     []string // last answer of userAgents
+	agents     []string
 	badUntil   map[string]time.Time
 }
 
@@ -50,7 +50,6 @@ func NewHTTPClient(userAgents func(context.Context) []string, logger *slog.Logge
 	}
 }
 
-// pool returns the current user agents; a changed list forgets earlier blocks.
 func (c *HTTPClient) pool(ctx context.Context) []string {
 	agents := c.userAgents(ctx)
 	if len(agents) == 0 {

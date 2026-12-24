@@ -107,7 +107,6 @@ func TestResubmitDonePostDeliversWholeAlbum(t *testing.T) {
 	require.Equal(t, media, res.Media)
 }
 
-// Resubmitting a running job while the worker reports to its watchers must be race-free (run with -race).
 func TestJobAccessIsRaceFree(t *testing.T) {
 	s := newTestService(t)
 	req := ClipRequest{URL: "https://www.instagram.com/p/RACE1/", Shorts: true}
@@ -136,7 +135,6 @@ func TestFormatPostCaption(t *testing.T) {
 	require.Equal(t, strings.Repeat("🫧", 511)+"…", cut)
 }
 
-// newTweetService is a service whose yt-dlp saves response as X's answer.
 func newTweetService(t *testing.T, response string) (s *Service, fetches *atomic.Int32) {
 	s, fetches = newTestService(t), new(atomic.Int32)
 	s.ytdlp.run = func(_ context.Context, r ytdlpRun) ([]byte, string, error) {
@@ -155,7 +153,7 @@ func deliverTweet(t *testing.T, s *Service, lang string) (res Result, translated
 	w := newRecorder()
 	require.NoError(t, s.Submit(context.Background(), ClipRequest{URL: "https://x.com/u/status/42", Shorts: true, CaptionLang: lang}, w))
 	res = w.wait(t)
-	return res, w.last().Translation
+	return res, w.last().Translator
 }
 
 func TestTweetCaptionTranslation(t *testing.T) {
@@ -188,7 +186,6 @@ func TestTweetCaptionTranslation(t *testing.T) {
 	require.Equal(t, "<b>First line</b>\n\nSecond line #수이", res.Caption, "a failure is retried")
 	require.Contains(t, via, "gemini/")
 
-	// Forget the finished jobs, so the answer comes from disk.
 	s.mu.Lock()
 	clear(s.jobs)
 	s.mu.Unlock()
@@ -204,7 +201,6 @@ func TestTweetCaptionTranslation(t *testing.T) {
 	require.EqualValues(t, 1, mediaFetches.Load(), "media is downloaded once")
 }
 
-// slowUpload blocks in Done like a long upload does.
 type slowUpload struct {
 	*recorder
 	started, finish chan struct{}

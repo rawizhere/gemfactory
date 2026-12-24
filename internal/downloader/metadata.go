@@ -15,14 +15,12 @@ import (
 // timedtext track URLs inside info.json expire after a few hours.
 const metadataCacheTTL = time.Hour
 
-// SubtitleTrack describes a single subtitle URL entry from yt-dlp metadata.
 type SubtitleTrack struct {
 	Ext  string `json:"ext"`
 	URL  string `json:"url"`
 	Name string `json:"name"`
 }
 
-// SourceMeta is the subset of yt-dlp info.json used by the downloader.
 type SourceMeta struct {
 	ID                string                     `json:"id"`
 	Title             string                     `json:"title"`
@@ -37,12 +35,10 @@ type SourceMeta struct {
 	AutomaticCaptions map[string][]SubtitleTrack `json:"automatic_captions"`
 }
 
-// IsVertical reports whether the source video is taller than wide.
 func (m *SourceMeta) IsVertical() bool {
 	return m != nil && m.Height > 0 && m.Height > m.Width
 }
 
-// displayTitleParts returns the cleaned base title and the alt (English) title.
 func displayTitleParts(meta *SourceMeta) (string, string) {
 	if meta == nil {
 		return "", ""
@@ -73,15 +69,12 @@ func DisplayTitle(meta *SourceMeta) string {
 	return base
 }
 
-// maxTitleRunes caps the caption title so long page dumps never reach the user.
 const maxTitleRunes = 200
 
-// FormatCaption builds a clean, minimalist HTML caption (Title + up to 5 hashtags).
 func FormatCaption(title string, tags []string) string {
 	if title == "" {
 		return ""
 	}
-	// Cut before escaping so "</b>" never gets truncated.
 	if runes := []rune(title); len(runes) > maxTitleRunes {
 		title = string(runes[:maxTitleRunes-1]) + "…"
 	}
@@ -97,8 +90,7 @@ func CaptionHashtags(meta *SourceMeta) []string {
 	return hashtags(meta, 5)
 }
 
-// AllHashtags returns every metadata tag as "#Tag" entries.
-func AllHashtags(meta *SourceMeta) []string {
+func HashtagsNotInTitle(meta *SourceMeta) []string {
 	return hashtags(meta, 0)
 }
 
@@ -124,7 +116,6 @@ func hashtags(meta *SourceMeta, limit int) []string {
 	return tagList
 }
 
-// infoPath is where the video's yt-dlp info dict is kept.
 func (s *Service) infoPath(videoID string) string {
 	return filepath.Join(s.workbenchDir(videoID), videoID+".info.json")
 }

@@ -8,7 +8,6 @@ import (
 	"gemfactory/internal/format"
 )
 
-// userError is a failure with a known cause; its text goes to the user as is.
 type userError string
 
 func (e userError) Error() string { return string(e) }
@@ -26,7 +25,6 @@ const (
 	errVideoServerDown userError = "YouTube's video server did not respond. Please try again later."
 )
 
-// knownFailures maps yt-dlp messages to causes; the first match wins.
 var knownFailures = []struct {
 	text  string
 	cause userError
@@ -46,7 +44,6 @@ var knownFailures = []struct {
 	{"HTTP 429", errRateLimited},
 }
 
-// ytdlpError is a failed yt-dlp run; it unwraps to the known cause, if its output names one.
 type ytdlpError struct {
 	err    error
 	output string
@@ -78,7 +75,6 @@ func (e *ytdlpError) Unwrap() []error {
 	return []error{e.err, e.cause}
 }
 
-// userMessage turns a job failure into the text shown to the user.
 func userMessage(err error) string {
 	if known, ok := errors.AsType[userError](err); ok {
 		return known.Error()

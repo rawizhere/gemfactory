@@ -70,7 +70,6 @@ func nearestYear(month int, now time.Time) int {
 	return now.Year()
 }
 
-// resolveMonth splits "may" or "may-2026" into month and year; showing and scraping share it so they mean the same month.
 func resolveMonth(query string, now time.Time) (month string, year int) {
 	month, rawYear, _ := strings.Cut(strings.ToLower(strings.TrimSpace(query)), "-")
 	if year, err := strconv.Atoi(rawYear); err == nil {
@@ -160,8 +159,8 @@ func (s *ReleaseService) upsert(ctx context.Context, release *model.Release, exi
 	}
 
 	dropPlaceholders(match)
-	old := scrapedFields(match)
-	for i, f := range scrapedFields(release) {
+	old := mergedFields(match)
+	for i, f := range mergedFields(release) {
 		if *f != "" {
 			*old[i] = *f
 		}
@@ -171,12 +170,11 @@ func (s *ReleaseService) upsert(ctx context.Context, release *model.Release, exi
 	}
 	match.UpdatedAt = time.Now()
 
-	// Merge duplicates of the updated row; merged fields must not make more rows match.
 	updated := *match
 	var duplicates []int
 	for i := range existing {
 		r := &existing[i]
-		if r.ReleaseID == match.ReleaseID || !sameRelease(r, &updated) {
+		if r.ReleaseID == match.ReleaseID || !isDuplicateOf(r, &updated) {
 			continue
 		}
 		duplicate := *r
@@ -185,7 +183,6 @@ func (s *ReleaseService) upsert(ctx context.Context, release *model.Release, exi
 		duplicates = append(duplicates, r.ReleaseID)
 	}
 
-	// Save first: a duplicate may hold the only copy of a link.
 	if err := s.repo.Update(ctx, match); err != nil {
 		return existing, err
 	}
@@ -194,9 +191,7 @@ func (s *ReleaseService) upsert(ctx context.Context, release *model.Release, exi
 	}), nil
 }
 
-// findExisting returns the same-date row matching release, trying the surest sign first.
 func findExisting(existing []model.Release, release *model.Release) *model.Release {
-	// One song on two albums from two posts is two releases.
 	sameSong := func(r *model.Release) bool {
 		return sameText(r.TitleTrack, release.TitleTrack) && (r.AlbumName == "" || release.AlbumName == "" || !otherPost(r, release))
 	}
@@ -206,7 +201,7 @@ func findExisting(existing []model.Release, release *model.Release) *model.Relea
 		func(r *model.Release) bool { return sameText(r.Title, release.Title) },
 		func(r *model.Release) bool { return r.TitleTrack == release.TitleTrack && sameSong(r) },
 		sameSong,
-		func(r *model.Release) bool { return sameRelease(r, release) || sameRelease(release, r) },
+		func(r *model.Release) bool { return isDuplicateOf(r, release) || isDuplicateOf(release, r) },
 	} {
 		for i := range existing {
 			if r := &existing[i]; r.Date.Equal(release.Date) && matchRule(r) {

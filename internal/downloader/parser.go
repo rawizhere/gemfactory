@@ -20,24 +20,22 @@ func IsValidLangTag(s string) bool {
 	return err == nil && !tag.IsRoot()
 }
 
-// ClipRequest describes a single clip job.
 type ClipRequest struct {
 	URL       string
 	Start     string
 	End       string
-	SubsLang  string // empty = no subs
-	SubsNoLLM bool   // translate via YouTube auto-translate only
-	Quality   string // e.g. "720p", "720", "1080p"
-	HQ        bool   // up to 2K
-	GIF       bool   // drop audio track
-	Shorts    bool   // download whole short, best quality
-	AudioOnly bool   // extract mp3
-	NoDesc    bool   // send the result without a caption
+	SubsLang  string
+	SubsNoLLM bool
+	Quality   string
+	HQ        bool
+	GIF       bool
+	Shorts    bool
+	AudioOnly bool
+	NoDesc    bool
 
-	CaptionLang string // translate the post caption into this language; empty = original
+	CaptionLang string
 }
 
-// Full reports whether the request is for the whole video.
 func (r ClipRequest) Full() bool { return r.Start == "" && r.End == "" }
 
 // Bounds returns the interval in ms, 0-0 for the whole video.
@@ -57,7 +55,6 @@ func (r ClipRequest) Bounds() (startMs, endMs float64, err error) {
 	return startMs, endMs, nil
 }
 
-// Mode is what a clip command makes from the video.
 type Mode int
 
 const (
@@ -69,7 +66,6 @@ const (
 
 // ParseRequests parses command arguments (URL, flags, optional language tag, timecode pairs) into one request per interval.
 func ParseRequests(args []string, mode Mode) ([]ClipRequest, error) {
-	// /mp3 without timecodes means the full track.
 	reqs, err := parseArgs(args, mode == ModeAudio)
 	for i := range reqs {
 		reqs[i].setMode(mode)
@@ -88,7 +84,6 @@ func (r *ClipRequest) setMode(mode Mode) {
 	}
 }
 
-// setFlag applies a one-word command flag; false means arg is not a flag.
 func (r *ClipRequest) setFlag(arg string) bool {
 	switch arg {
 	case "720p", "-720p", "720", "-720":
@@ -100,7 +95,6 @@ func (r *ClipRequest) setFlag(arg string) bool {
 	case "nodesc":
 		r.NoDesc = true
 	case "meta":
-		// Accepted and ignored: old messages still carry this flag.
 	default:
 		return false
 	}
@@ -274,7 +268,6 @@ func tweetID(raw string) string {
 	return ""
 }
 
-// captionLang returns "ru" or "en", the languages tweets are translated into, or "" for anything else.
 func captionLang(raw, lang string) string {
 	lang = strings.ToLower(lang)
 	if tweetID(raw) == "" || lang != "ru" && lang != "en" {

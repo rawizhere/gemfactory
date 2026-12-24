@@ -17,7 +17,6 @@ var vttTagReplacer = strings.NewReplacer("<c>", "", "</c>", "")
 // inlineWordTimestampRe matches inline word-timing tags such as <00:00:00.546> found in YouTube auto-generated subtitle payloads.
 var inlineWordTimestampRe = regexp.MustCompile(`<\d{2}:\d{2}:\d{2}\.\d{3}>`)
 
-// json3ToVTT converts a YouTube json3 caption payload into a WebVTT document.
 func json3ToVTT(data []byte) ([]byte, error) {
 	var payload struct {
 		Events []struct {
@@ -50,7 +49,6 @@ func json3ToVTT(data []byte) ([]byte, error) {
 	return writeVTT(cues, "en"), nil
 }
 
-// vttTextLines returns the cue text lines of a VTT file, skipping the header and timestamps.
 func vttTextLines(path string) []string {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -63,7 +61,6 @@ func vttTextLines(path string) []string {
 	return out
 }
 
-// splitDialogueLines puts each speaker of an inline "- A. - B." exchange on its own line.
 func splitDialogueLines(s string) string {
 	lines := strings.Split(s, "\n")
 	for i, l := range lines {
@@ -74,7 +71,6 @@ func splitDialogueLines(s string) string {
 	return strings.Join(lines, "\n")
 }
 
-// vttCue is one subtitle cue: timing in ms plus its text lines.
 type vttCue struct {
 	start, end float64
 	lines      []string
@@ -82,11 +78,9 @@ type vttCue struct {
 
 // parseVTT reads WebVTT cues, tolerating YouTube quirks: CRLF, cue settings after the timing,
 // numeric cue ids, styling/inline word-timing tags and whitespace-only filler lines.
-// Cues with an unparsable timing or no text are dropped.
 func parseVTT(data []byte) []vttCue {
 	var cues []vttCue
 	var cur *vttCue
-	// A malformed timing line keeps its cue; the missing time is filled from the neighbours below.
 	var noStart, noEnd []bool
 	var curNoStart, curNoEnd bool
 	flush := func() {
@@ -112,14 +106,12 @@ func parseVTT(data []byte) []vttCue {
 			continue
 		}
 		line = translate.SanitizeTypography(inlineWordTimestampRe.ReplaceAllString(vttTagReplacer.Replace(line), ""))
-		// Drop whitespace-only filler lines and numeric cue ids that leaked into the text.
 		if strings.TrimSpace(line) == "" || len(cur.lines) == 0 && isNumericLine(line) {
 			continue
 		}
 		cur.lines = append(cur.lines, line)
 	}
 	flush()
-	// Missing start = previous cue's end; missing end = next cue's start, or start + defaultCueMs.
 	for i := range cues {
 		if noStart[i] {
 			cues[i].start = 0
@@ -140,10 +132,8 @@ func parseVTT(data []byte) []vttCue {
 	return cues
 }
 
-// defaultCueMs is the display time given to a cue whose end cannot be recovered.
 const defaultCueMs = 2000
 
-// parseCueTime reads the timestamp at the start of one side of a timing line ("00:00:01.000 align:start"), accepting SRT-style commas.
 func parseCueTime(s string) (float64, error) {
 	f := strings.Fields(s)
 	if len(f) == 0 {
@@ -152,7 +142,6 @@ func parseCueTime(s string) (float64, error) {
 	return ParseTimecode(strings.ReplaceAll(f[0], ",", "."))
 }
 
-// writeVTT renders cues as a WebVTT document with the canonical header.
 func writeVTT(cues []vttCue, lang string) []byte {
 	var b strings.Builder
 	b.WriteString("WEBVTT\nKind: captions\nLanguage: " + lang + "\n\n")

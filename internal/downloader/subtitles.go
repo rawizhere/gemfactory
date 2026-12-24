@@ -14,7 +14,6 @@ import (
 	"gemfactory/internal/translate"
 )
 
-// subtitles makes the VTT file burned into a clip: it picks a track, downloads it, cuts it to the clip and translates it.
 type subtitles struct {
 	cfg    *settings.Provider
 	ytdlp  *ytdlp
@@ -25,16 +24,15 @@ type subtitles struct {
 
 type subtitleRequest struct {
 	url, videoID   string
-	lang           string // language asked for by the user
-	noLLM          bool   // translate through YouTube only
+	lang           string
+	noLLM          bool
 	cookieFile     string
 	startMs, endMs float64
-	dir            string // keeps the full tracks between clips of one video
+	dir            string
 	outPath        string
-	onTranslate    func(detail string) // called before each translation attempt with the language and translator
+	onTranslate    func(detail string)
 }
 
-// forClip writes the clip's subtitles to r.outPath and names the translator, if any; the path is empty when nobody speaks in the interval.
 func (s *subtitles) forClip(ctx context.Context, meta *SourceMeta, r subtitleRequest) (path, translatedBy string, err error) {
 	cfg := translate.ResolveConfig(ctx, s.cfg)
 	youtubeOnly := r.noLLM || cfg.YouTubeOnly
@@ -75,7 +73,6 @@ func (s *subtitles) forClip(ctx context.Context, meta *SourceMeta, r subtitleReq
 	return r.outPath, translatedBy, nil
 }
 
-// translate replaces r.outPath with its translation: Gemini first, then YouTube's own one.
 func (s *subtitles) translate(ctx context.Context, cfg translate.Config, title string, r subtitleRequest, track *SubtitleTrackResolution, youtubeOnly bool) (string, error) {
 	if youtubeOnly {
 		return s.youtubeTranslation(ctx, r, track)
@@ -94,7 +91,6 @@ func (s *subtitles) translate(ctx context.Context, cfg translate.Config, title s
 	return provider + "-fallback", nil
 }
 
-// fetchFull downloads the full subtitle track: direct timedtext first, then yt-dlp, both retried without cookies as a last resort.
 func (s *subtitles) fetchFull(ctx context.Context, r subtitleRequest, track *SubtitleTrackResolution, fullVTT string) error {
 	base := filepath.Join(r.dir, "fullsubs_"+r.videoID)
 	var dlErr error
@@ -131,7 +127,6 @@ func (s *subtitles) fetchFull(ctx context.Context, r subtitleRequest, track *Sub
 			return nil
 		}
 	}
-	// yt-dlp goes first: its cause (cookies, rate limit) says more than an empty timedtext body.
 	return fmt.Errorf("failed to download subtitles: yt-dlp: %w; direct: %w", fbErr, dlErr)
 }
 

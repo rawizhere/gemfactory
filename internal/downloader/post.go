@@ -58,7 +58,6 @@ type postManifest struct {
 	} `json:"items"`
 }
 
-// isPostJob routes whole-post requests to producePost; intervals and /mp3 keep the regular yt-dlp path.
 func isPostJob(req ClipRequest) bool {
 	return IsPostURL(req.URL) && !req.AudioOnly && req.Full()
 }
@@ -96,7 +95,7 @@ func (s *Service) producePost(ctx context.Context, j *job) (Result, error) {
 	// Title is the first text line; setting it lets hashtags() skip tags already shown there.
 	meta.Title = DisplayTitle(meta)
 	title := meta.Title
-	s.update(j, func(st *JobState) { st.Title, st.Hashtags = title, AllHashtags(meta) })
+	s.update(j, func(st *JobState) { st.Title, st.Hashtags = title, HashtagsNotInTitle(meta) })
 
 	s.setStage(j, StageDownload, "")
 	limit := s.telegramFileLimitBytes(ctx)
@@ -132,7 +131,7 @@ func (s *Service) producePost(ctx context.Context, j *job) (Result, error) {
 		s.reportProgress(j, ProgressUpdate{Percent: (i + 1) * 100 / len(src.items)})
 	}
 
-	m = newPostManifest(title, AllHashtags(meta), FormatCaption(title, CaptionHashtags(meta)), media)
+	m = newPostManifest(title, HashtagsNotInTitle(meta), FormatCaption(title, CaptionHashtags(meta)), media)
 	if isTweet {
 		m.TweetText, m.Caption = src.text, formatPostCaption(src.text)
 	}
@@ -140,7 +139,6 @@ func (s *Service) producePost(ctx context.Context, j *job) (Result, error) {
 	return s.postResult(ctx, j, manifestPath, m, media), nil
 }
 
-// lockFiles keeps two jobs from writing the same files; key is a post ID or an output path.
 func (s *Service) lockFiles(key string) (unlock func()) {
 	s.mu.Lock()
 	files := s.fileLocks[key]
@@ -156,7 +154,6 @@ func (s *Service) lockFiles(key string) (unlock func()) {
 
 const captionTranslateTimeout = 30 * time.Second
 
-// postResult is the finished post with its caption in the requested language, or the original one if translation fails.
 func (s *Service) postResult(ctx context.Context, j *job, manifestPath string, m *postManifest, media []PostMedia) Result {
 	res := Result{Media: media, Caption: m.Caption, Post: true}
 	lang := j.req.CaptionLang
@@ -178,7 +175,7 @@ func (s *Service) postResult(ctx context.Context, j *job, manifestPath string, m
 		res.TranslationFailed = true
 		return res
 	}
-	s.update(j, func(st *JobState) { st.Translation = "gemini/" + cfg.Model })
+	s.update(j, func(st *JobState) { st.Translator = "gemini/" + cfg.Model })
 	if m.TranslationsByLang == nil {
 		m.TranslationsByLang = map[string]string{}
 	}

@@ -14,14 +14,12 @@ import (
 	"time"
 )
 
-// timedtext downloads YouTube subtitle tracks; it keeps one visitorData session and the PO token bound to it.
 type timedtext struct {
 	mu          sync.Mutex
 	visitorData string
 	poToken     string
 }
 
-// postJSON POSTs body as JSON within timeout and decodes a 200 response into out.
 func postJSON(ctx context.Context, url string, timeout time.Duration, body, out any) error {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
@@ -45,7 +43,6 @@ func postJSON(ctx context.Context, url string, timeout time.Duration, body, out 
 	return json.NewDecoder(resp.Body).Decode(out)
 }
 
-// sessionVisitorData fetches a session visitorData via an anonymous innertube player call.
 func (t *timedtext) sessionVisitorData(ctx context.Context) string {
 	t.mu.Lock()
 	vd := t.visitorData
@@ -96,7 +93,7 @@ func (t *timedtext) token(ctx context.Context) string {
 		return ""
 	}
 	t.mu.Lock()
-	if t.visitorData == vd { // keep the pot only while its visitorData is still current
+	if t.visitorData == vd {
 		t.poToken = out.PoToken
 	}
 	t.mu.Unlock()
@@ -111,7 +108,6 @@ var timedtextPlayerParams = map[string]string{
 	"cos": "Windows", "cosver": "10.0", "cplatform": "DESKTOP",
 }
 
-// buildTimedtextURL appends PO token, fmt and player client params to a baseUrl; signature-covered params pass through untouched.
 func buildTimedtextURL(rawURL, pot, format string) string {
 	u, err := url.Parse(rawURL)
 	if err != nil {
@@ -133,12 +129,10 @@ func buildTimedtextURL(rawURL, pot, format string) string {
 	return u.String()
 }
 
-// isVTT reports whether the payload looks like a WebVTT document.
 func isVTT(body []byte) bool {
 	return strings.HasPrefix(strings.TrimSpace(string(body)), "WEBVTT") || strings.Contains(string(body), "-->")
 }
 
-// fetchTimedtext GETs a timedtext URL and returns the raw body, failing on non-200 status.
 func fetchTimedtext(ctx context.Context, rawURL, cookieFile string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
@@ -171,14 +165,12 @@ func fetchTimedtext(ctx context.Context, rawURL, cookieFile string) ([]byte, err
 	return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
 }
 
-// forgetToken drops cached PO tokens and visitorData so the next call fetches fresh ones.
 func (t *timedtext) forgetToken() {
 	t.mu.Lock()
 	t.visitorData, t.poToken = "", ""
 	t.mu.Unlock()
 }
 
-// download fetches a timedtext track (vtt first, then json3->vtt), retrying once with a fresh pot on empty bodies.
 func (t *timedtext) download(ctx context.Context, rawURL, cookieFile, outPath string) error {
 	var lastErr error
 	for attempt := 0; attempt < 2; attempt++ {
@@ -191,7 +183,6 @@ func (t *timedtext) download(ctx context.Context, rawURL, cookieFile, outPath st
 	return lastErr
 }
 
-// trySubtitleFetch tries the track as vtt, then as json3 converted to vtt.
 func trySubtitleFetch(ctx context.Context, rawURL, pot, cookieFile, outPath string) error {
 	vttBody, err := fetchTimedtext(ctx, buildTimedtextURL(rawURL, pot, "vtt"), cookieFile)
 	if err == nil && isVTT(vttBody) {
@@ -212,7 +203,6 @@ func trySubtitleFetch(ctx context.Context, rawURL, pot, cookieFile, outPath stri
 	return os.WriteFile(outPath, vtt, 0644)
 }
 
-// withTranslationLang asks timedtext for YouTube's machine translation of the track into lang.
 func withTranslationLang(rawURL, lang string) string {
 	u, err := url.Parse(rawURL)
 	if err != nil {

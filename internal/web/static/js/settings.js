@@ -4,7 +4,6 @@ import { $, el, tableWrap, api, toast, confirmDialog } from './api.js';
 // Schema-driven settings page: sub-tabs, field editors, dirty tracking.
 // ---------------------------------------------------------------------------
 
-// Limits and allowed values come from /api/settings; this file adds labels, units and hints.
 const FIELD = (key, label, type, opts = {}) => ({ key, label, type, ...opts });
 
 const SECTIONS = [
@@ -74,7 +73,7 @@ const SECTIONS = [
 ];
 
 const state = {
-  entries: new Map(), // key -> {value, source, masked, default, min, max, options}
+  entries: new Map(),
   edited: new Map(),  // key -> raw editor string, only while unsaved
   system: [],
   active: 'downloads',
@@ -129,7 +128,6 @@ function buildEditor(f) {
   let node;
   if (f.type === 'select') {
     node = el('select');
-    // A value set through the environment may be missing from the options; show it anyway.
     new Set([...(e.options || []), current]).forEach((val) => {
       node.appendChild(el('option', { value: val }, f.labels?.[val] || val));
     });

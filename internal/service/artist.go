@@ -21,8 +21,7 @@ func NewArtistService(repo model.ArtistRepository) *ArtistService {
 // ErrArtistExists means another artist already has the name, ignoring case.
 var ErrArtistExists = errors.New("already exists")
 
-// byName groups all artists by lower-case name; old data can hold one name in several spellings, the active one goes first.
-func (s *ArtistService) byName(ctx context.Context) (map[string][]model.Artist, error) {
+func (s *ArtistService) byNameActiveFirst(ctx context.Context) (map[string][]model.Artist, error) {
 	artists, err := s.repo.GetAll(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get all artists: %w", err)
@@ -39,7 +38,6 @@ func (s *ArtistService) byName(ctx context.Context) (map[string][]model.Artist, 
 	return known, nil
 }
 
-// uniqueNames trims names and drops blanks and repeats, ignoring case.
 func uniqueNames(names []string) []string {
 	var out []string
 	seen := make(map[string]bool, len(names))
@@ -55,7 +53,7 @@ func uniqueNames(names []string) []string {
 
 // Add creates the artists; known ones are reactivated and get the new gender.
 func (s *ArtistService) Add(ctx context.Context, artists []string, isFemale bool) (int, error) {
-	known, err := s.byName(ctx)
+	known, err := s.byNameActiveFirst(ctx)
 	if err != nil {
 		return 0, err
 	}
@@ -74,7 +72,7 @@ func (s *ArtistService) Add(ctx context.Context, artists []string, isFemale bool
 
 // Import creates artists that are not known yet and returns the names it skipped.
 func (s *ArtistService) Import(ctx context.Context, byGender map[model.Gender][]string) (added int, skipped []string, err error) {
-	known, err := s.byName(ctx)
+	known, err := s.byNameActiveFirst(ctx)
 	if err != nil {
 		return 0, nil, err
 	}
@@ -115,7 +113,7 @@ func (s *ArtistService) Update(ctx context.Context, id int, patch ArtistPatch) (
 		return nil, err
 	}
 	if patch.Name != nil && *patch.Name != artist.Name {
-		known, err := s.byName(ctx)
+		known, err := s.byNameActiveFirst(ctx)
 		if err != nil {
 			return nil, err
 		}
@@ -137,7 +135,7 @@ func (s *ArtistService) Update(ctx context.Context, id int, patch ArtistPatch) (
 
 // Deactivate turns off every spelling of the given names.
 func (s *ArtistService) Deactivate(ctx context.Context, artists []string) (int, error) {
-	known, err := s.byName(ctx)
+	known, err := s.byNameActiveFirst(ctx)
 	if err != nil {
 		return 0, err
 	}

@@ -6,15 +6,13 @@ import (
 	"gemfactory/internal/model"
 )
 
-// sameRelease reports whether row duplicates other, a row of the same artist; saving deletes such rows, so keep it narrow.
-func sameRelease(row, other *model.Release) bool {
+func isDuplicateOf(row, other *model.Release) bool {
 	if !row.Date.Equal(other.Date) {
 		return false
 	}
 	return sameText(row.AlbumName, other.AlbumName) || sameText(row.Title, other.Title) || row.AlbumName == "" && !otherPost(row, other)
 }
 
-// otherPost reports whether both rows name their source page and the pages differ.
 func otherPost(a, b *model.Release) bool {
 	return a.SourceURL != "" && b.SourceURL != "" && a.SourceURL != b.SourceURL
 }
@@ -23,30 +21,26 @@ func sameText(a, b string) bool {
 	return a != "" && strings.EqualFold(a, b)
 }
 
-// scrapedFields lists the text fields merged between rows; SourceURL stays out because a unique index covers it.
-func scrapedFields(r *model.Release) []*string {
+func mergedFields(r *model.Release) []*string {
 	return []*string{&r.Title, &r.AlbumName, &r.TitleTrack, &r.MV, &r.Spotify}
 }
 
-// fillEmpty copies into dst the fields it lacks.
 func fillEmpty(dst, src *model.Release) {
-	from := scrapedFields(src)
-	for i, f := range scrapedFields(dst) {
+	from := mergedFields(src)
+	for i, f := range mergedFields(dst) {
 		if *f == "" {
 			*f = *from[i]
 		}
 	}
 }
 
-// isTBA reports track names like "To Be Announced (TBA)", but not "Alpha / TBA".
 func isTBA(s string) bool {
 	low := strings.ToLower(strings.TrimSpace(s))
 	return low == "tba" || strings.HasPrefix(low, "to be announced")
 }
 
-// dropPlaceholders empties "N/A" fields and unannounced title tracks, so other code only checks for "".
 func dropPlaceholders(r *model.Release) {
-	for _, f := range scrapedFields(r) {
+	for _, f := range mergedFields(r) {
 		if *f == "N/A" {
 			*f = ""
 		}
@@ -56,7 +50,6 @@ func dropPlaceholders(r *model.Release) {
 	}
 }
 
-// releaseLines renders stored rows; rows with the same artist, date and album (or title, without an album) share a line.
 func releaseLines(rows []model.Release) []ReleaseLine {
 	type key struct {
 		artistID           int

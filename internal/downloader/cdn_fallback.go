@@ -64,7 +64,6 @@ func fallbackHost(u *url.URL, prefix, cdn, suffix string) string {
 	return prefix + cdn + suffix
 }
 
-// eachFormat calls f for every part of an info dict that carries a format URL.
 func eachFormat(doc map[string]any, f func(format map[string]any, u *url.URL)) {
 	visit := func(m map[string]any) {
 		rawURL, _ := m["url"].(string)
@@ -158,7 +157,6 @@ func probeCDNHost(ctx context.Context, probeURL string) bool {
 	return resp.StatusCode < 500
 }
 
-// videoInfo returns the info dict to pick a CDN from; cached means it came from the saved info.json.
 func (y *ytdlp) videoInfo(ctx context.Context, o dlOpts) (data []byte, cached bool, err error) {
 	if o.infoPath != "" {
 		if data, err := os.ReadFile(o.infoPath); err == nil {
@@ -166,7 +164,7 @@ func (y *ytdlp) videoInfo(ctx context.Context, o dlOpts) (data []byte, cached bo
 		}
 	}
 	var extra []string
-	if o.fallback {
+	if o.otherClients {
 		extra = fallbackFetchArgs()
 	}
 	data, err = y.infoJSON(ctx, o.req.URL, o.cookie, extra...)

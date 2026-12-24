@@ -18,7 +18,6 @@ import (
 	"gemfactory/internal/settings"
 )
 
-// recorder is a Watcher that keeps the last state and the outcome.
 type recorder struct {
 	mu     sync.Mutex
 	state  JobState
@@ -58,12 +57,11 @@ func (r *recorder) wait(t *testing.T) Result {
 	return Result{}
 }
 
-// fakeYTDLP answers metadata and download runs without starting a process.
 type fakeYTDLP struct {
 	mu      sync.Mutex
 	calls   [][]string
 	fail    error
-	release chan struct{} // when set, downloads wait for it
+	release chan struct{}
 }
 
 func (f *fakeYTDLP) run(_ context.Context, r ytdlpRun) ([]byte, string, error) {
@@ -128,14 +126,12 @@ func TestEveryRequesterOfARunningJobGetsTheFile(t *testing.T) {
 	require.Zero(t, f.count("-J"), "the CDN choice reuses the saved info.json")
 	require.Equal(t, 1, f.count("--load-info-json"), "one download for both")
 
-	// A repeat after the end is served from disk.
 	third := newRecorder()
 	require.NoError(t, s.Submit(context.Background(), req, third))
 	require.Equal(t, res, third.wait(t))
 	require.Equal(t, 1, f.count("--load-info-json"))
 }
 
-// blockedRecorder is a chat whose first status edit hangs until unblock is closed.
 type blockedRecorder struct {
 	*recorder
 	unblock chan struct{}

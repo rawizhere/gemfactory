@@ -18,16 +18,15 @@ import (
 type Provider struct {
 	repo  model.ConfigRepository
 	mu    sync.Mutex
-	vals  map[string]string // key -> trimmed value; nil until loaded
-	stale bool              // vals must be read again
-	subs  []func()          // called after every Set
+	vals  map[string]string
+	stale bool
+	subs  []func()
 }
 
 func New(repo model.ConfigRepository) *Provider {
 	return &Provider{repo: repo}
 }
 
-// load returns the cached values, reading the table on first use or after Invalidate; after a failed read the old ones stay until the next call.
 func (p *Provider) load(ctx context.Context) map[string]string {
 	if p == nil || p.repo == nil {
 		return nil

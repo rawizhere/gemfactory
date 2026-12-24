@@ -203,12 +203,11 @@ func (h *ClipHandlers) submit(ctx context.Context, chatID int64, req downloader.
 	}
 }
 
-// clipCard follows one request for the user: it keeps the status message current and sends the result.
 type clipCard struct {
 	h        *ClipHandlers
 	chatID   int64
 	replyTo  int
-	statusID int // -1 when the status message could not be sent
+	statusID int
 	isWidget bool
 
 	mu         sync.Mutex
@@ -216,7 +215,6 @@ type clipCard struct {
 	lastRender string
 }
 
-// cardView is everything the status message is rendered from.
 type cardView struct {
 	req   downloader.ClipRequest
 	state downloader.JobState
@@ -255,12 +253,10 @@ func (h *ClipHandlers) newCard(ctx context.Context, chatID int64, req downloader
 	return c
 }
 
-// Update shows the job's latest state.
 func (c *clipCard) Update(state downloader.JobState) {
 	c.change(func(v *cardView) { v.state = state })
 }
 
-// change applies f to the view and edits the message if its text became different.
 func (c *clipCard) change(f func(v *cardView)) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -282,7 +278,6 @@ func (c *clipCard) change(f func(v *cardView)) {
 	}
 }
 
-// statusTimeout bounds one status edit: the job keeps its download slot until its cards are updated.
 const statusTimeout = 30 * time.Second
 
 func (c *clipCard) edit(content string) error {
@@ -298,7 +293,6 @@ func (c *clipCard) edit(content string) error {
 	return c.h.TG.EditMessageText(ctx, c.chatID, c.statusID, content)
 }
 
-// Fail replaces the status message with the error.
 func (c *clipCard) Fail(message string) {
 	if c.statusID < 0 {
 		return
@@ -310,7 +304,6 @@ func (c *clipCard) Fail(message string) {
 	_ = c.edit(content)
 }
 
-// Done sends the result, then deletes the status message or marks it done.
 func (c *clipCard) Done(res downloader.Result) {
 	ctx := context.Background()
 	if err := c.send(ctx, res); err != nil {
@@ -354,10 +347,9 @@ func (c *clipCard) send(ctx context.Context, res downloader.Result) error {
 	return c.h.TG.SendVideoFile(ctx, c.chatID, res.Media[0].Path, caption, onUpload, c.replyTo)
 }
 
-// stageText describes the current stage, in plain text, for the status message and for the progress widget.
 type stageText struct {
-	heading string // starts the line of the status message; may be empty
-	label   string // stage name in the widget
+	heading string
+	label   string
 	text    string
 }
 
@@ -395,7 +387,6 @@ func describeStage(v cardView) stageText {
 	return stageText{"", "Preparing", "Processing " + v.req.URL + "..."}
 }
 
-// statusLine is the current stage in Telegram HTML.
 func statusLine(v cardView) string {
 	st := describeStage(v)
 	if st.heading == "" {
@@ -404,7 +395,6 @@ func statusLine(v cardView) string {
 	return "<b>" + st.heading + ":</b> " + html.EscapeString(st.text)
 }
 
-// transferText is "25.4 MB (4.12MiB/s • ETA 00:03)" with the parts that are known.
 func transferText(p downloader.ProgressUpdate) string {
 	text := p.Size
 	if text == "" {
@@ -419,7 +409,6 @@ func transferText(p downloader.ProgressUpdate) string {
 	return fmt.Sprintf("%s (%s)", text, p.Speed)
 }
 
-// reencodeText describes the re-encode step; speed is empty before progress arrives.
 func reencodeText(req downloader.ClipRequest, speed string) string {
 	text := "Processing video"
 	switch {
@@ -475,8 +464,8 @@ func renderStatusCard(v cardView) string {
 		}
 		sb.WriteString(strings.Join(metaParts, " • ") + "\n")
 	}
-	if v.state.Translation != "" {
-		sb.WriteString("Translate: <b>" + html.EscapeString(v.state.Translation) + "</b>\n")
+	if v.state.Translator != "" {
+		sb.WriteString("Translate: <b>" + html.EscapeString(v.state.Translator) + "</b>\n")
 	}
 
 	percent := v.state.Progress.Percent
@@ -627,7 +616,7 @@ func (h *ClipHandlers) HandleWidgetQuery(ctx context.Context, q *telego.WidgetQu
 	}
 
 	req.URL = pending.url
-	req.Shorts = downloader.IsDirectDownloadURL(pending.url) // also with an interval: it picks the best quality
+	req.Shorts = downloader.IsDirectDownloadURL(pending.url)
 	if req.Full() && !req.Shorts && !req.AudioOnly {
 		answer("Enter start and end times")
 		return
@@ -650,7 +639,6 @@ func (h *ClipHandlers) HandleWidgetQuery(ctx context.Context, q *telego.WidgetQu
 
 var errNeedTimes = errors.New("enter start and end times")
 
-// parseClipWidgetData reads "mode|hq|lang|start|end" from the clip builder; the caller adds the URL.
 func parseClipWidgetData(data string) (downloader.ClipRequest, error) {
 	if len(data) == 0 || len(data) > maxWidgetQueryBytes {
 		return downloader.ClipRequest{}, errors.New("invalid payload length")

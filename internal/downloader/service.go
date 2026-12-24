@@ -30,7 +30,7 @@ type Service struct {
 	mu         sync.Mutex
 	cond       *sync.Cond
 	activeJobs int
-	wakes      int // counts wakeQueue calls
+	wakes      int
 	jobs       map[string]*job
 	order      []string
 
@@ -57,7 +57,6 @@ func NewService(cookies model.CookieRepository, cfg *settings.Provider, dataDir 
 	return s
 }
 
-// wakeQueue lets waiting jobs check for a free slot again.
 func (s *Service) wakeQueue() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -70,7 +69,6 @@ func (s *Service) acquireSlot(ctx context.Context) {
 	defer s.mu.Unlock()
 	for {
 		wakes := s.wakes
-		// The setting may need a database query, so it is read unlocked.
 		s.mu.Unlock()
 		limit := s.cfg.Int(ctx, settings.DownloadConcurrency)
 		s.mu.Lock()
@@ -115,7 +113,7 @@ func (s *Service) Submit(ctx context.Context, req ClipRequest, w Watcher) error 
 		case j.status == statusRunning:
 			wt := watch(w)
 			j.watchers = append(j.watchers, wt)
-			wt.show(j.state)
+			wt.showLocked(j.state)
 			s.mu.Unlock()
 			return nil
 		case j.status == statusDone && !j.result.TranslationFailed && j.result.onDisk():
@@ -128,7 +126,6 @@ func (s *Service) Submit(ctx context.Context, req ClipRequest, w Watcher) error 
 			return nil
 		}
 	}
-	// A failed job or translation, or a job whose files were cleaned up, starts over.
 	j := &job{id: id, videoID: videoID, req: req, status: statusRunning, watchers: []*watching{watch(w)}}
 	s.jobs[id] = j
 	s.order = append(slices.DeleteFunc(s.order, func(other string) bool { return other == id }), id)
@@ -182,7 +179,7 @@ func (s *Service) produceClip(ctx context.Context, j *job) (Result, error) {
 	if err != nil {
 		return Result{}, fmt.Errorf("metadata extraction failed: %w", err)
 	}
-	s.update(j, func(st *JobState) { st.Title, st.Hashtags = DisplayTitle(meta), AllHashtags(meta) })
+	s.update(j, func(st *JobState) { st.Title, st.Hashtags = DisplayTitle(meta), HashtagsNotInTitle(meta) })
 
 	c := &clipJob{job: j, meta: meta, cookieFile: cookieFile, path: clipPath}
 	// Clamp the requested interval to the real video length before any work.
@@ -193,7 +190,6 @@ func (s *Service) produceClip(ctx context.Context, j *job) (Result, error) {
 		}
 		c.path = s.outputPath(j, c.startMs, c.endMs)
 	}
-	// Two requests past the video's end clamp to one file; the later job takes it from the cache.
 	unlock := s.lockFiles(c.path)
 	defer unlock()
 	if marker := readCacheHit(c.path); marker != nil {
@@ -220,7 +216,7 @@ func (s *Service) produceClip(ctx context.Context, j *job) (Result, error) {
 	writeCacheMarker(c.path, cacheMarker{
 		Title:       baseTitle,
 		AltTitle:    altTitle,
-		Tags:        AllHashtags(meta),
+		Tags:        HashtagsNotInTitle(meta),
 		Translation: translation,
 	})
 	var caption string
@@ -230,16 +226,14 @@ func (s *Service) produceClip(ctx context.Context, j *job) (Result, error) {
 	return clipResult(c.path, caption), nil
 }
 
-// clipJob is a job with what the steps of making its file share.
 type clipJob struct {
 	*job
 	meta           *SourceMeta
 	cookieFile     string
-	startMs, endMs float64 // 0-0 for the whole video
-	path           string  // the output file
+	startMs, endMs float64
+	path           string
 }
 
-// fetchSource downloads the source into out unless it is already there.
 func (s *Service) fetchSource(ctx context.Context, c *clipJob, out string) error {
 	if _, err := os.Stat(out); !os.IsNotExist(err) {
 		return nil
@@ -257,7 +251,6 @@ func (s *Service) progressOf(c *clipJob) func(ProgressUpdate) {
 	return func(p ProgressUpdate) { s.reportProgress(c.job, p) }
 }
 
-// makeAudio writes the MP3 of the interval or of the whole video to c.path.
 func (s *Service) makeAudio(ctx context.Context, c *clipJob) error {
 	durMS := c.endMs - c.startMs
 	if c.req.Full() {
@@ -282,19 +275,20 @@ func (s *Service) makeAudio(ctx context.Context, c *clipJob) error {
 	return nil
 }
 
-// makeWhole downloads the whole video to c.path; a failed re-encode leaves the file as downloaded.
 func (s *Service) makeWhole(ctx context.Context, c *clipJob) error {
 	if err := s.fetchSource(ctx, c, c.path); err != nil {
 		return err
 	}
 	s.setStage(c.job, StageReencode, "")
-	if finalPath, err := s.ReencodeWithSubs(ctx, c.path, "", false, 0, nil); err == nil {
-		c.path = finalPath
+	finalPath, err := s.ReencodeWithSubs(ctx, c.path, "", false, 0, nil)
+	if err != nil {
+		s.logger.Warn("re-encode failed, sending the file as downloaded", slog.String("job", c.id), slog.Any("error", err))
+		return nil
 	}
+	c.path = finalPath
 	return nil
 }
 
-// makeSegment cuts the interval to c.path, with burned-in subtitles if asked for, and names their translator.
 func (s *Service) makeSegment(ctx context.Context, c *clipJob) (translation string, err error) {
 	var trimmedVTT string
 	if lang := c.req.SubsLang; lang != "" {
@@ -308,11 +302,10 @@ func (s *Service) makeSegment(ctx context.Context, c *clipJob) (translation stri
 			onTranslate: func(detail string) { s.setStage(c.job, StageTranslate, detail) },
 		})
 		if err != nil {
-			// User explicitly asked for subs; don't deliver a clip without them.
 			return "", fmt.Errorf("subtitles unavailable (%s): %w", lang, err)
 		}
 		if translation != "" {
-			s.update(c.job, func(st *JobState) { st.Translation = translation })
+			s.update(c.job, func(st *JobState) { st.Translator = translation })
 		}
 	}
 
@@ -350,11 +343,10 @@ func (s *Service) outputPath(j *job, startMs, endMs float64) string {
 
 // outputPathFor is the output file for the request's bounds as given (before clamping).
 func (s *Service) outputPathFor(j *job) string {
-	startMs, endMs, _ := j.req.Bounds() // Submit has rejected invalid bounds
+	startMs, endMs, _ := j.req.Bounds()
 	return s.outputPath(j, startMs, endMs)
 }
 
-// cachedResult serves a clip that an earlier job produced.
 func (s *Service) cachedResult(j *job, clipPath string, marker *cacheMarker) Result {
 	s.logger.Info("cache hit", slog.String("job", j.id), slog.String("output", clipPath))
 	title := marker.Title
@@ -362,7 +354,7 @@ func (s *Service) cachedResult(j *job, clipPath string, marker *cacheMarker) Res
 		title = marker.AltTitle
 	}
 	s.update(j, func(st *JobState) {
-		st.Title, st.Hashtags, st.Translation = title, marker.Tags, marker.Translation
+		st.Title, st.Hashtags, st.Translator = title, marker.Tags, marker.Translation
 	})
 	caption := ""
 	if marker.Title != "" {

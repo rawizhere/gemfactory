@@ -105,7 +105,6 @@ func TestUserMessage(t *testing.T) {
 
 	require.Equal(t, string(errNoSubtitles), userMessage(fmt.Errorf("subtitles unavailable (en): %w", errNoSubtitles)))
 	require.Equal(t, "Error: "+strings.Repeat("x", 300)+"...", userMessage(errors.New(strings.Repeat("x", 500))))
-	// Other services' errors must not be blamed on YouTube.
 	require.Equal(t, "Error: gemini: Too Many Requests", userMessage(errors.New("gemini: Too Many Requests")))
 }
 

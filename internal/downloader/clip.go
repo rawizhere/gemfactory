@@ -82,7 +82,6 @@ func calculateBitrateCapKbps(durationSec float64, audioBitrateStr string, maxFil
 var ffmpegOutTimeRe = regexp.MustCompile(`^out_time_(?:us|ms)=(\d+)`)
 var ffmpegSpeedRe = regexp.MustCompile(`^speed=\s*([^\s]+)`)
 
-// runFFmpeg runs ffmpeg and reports progress when onProgress is set and expectedMs, the output length, is known.
 func runFFmpeg(ctx context.Context, args []string, expectedMs float64, onProgress func(ProgressUpdate)) error {
 	bin := ffmpegBinary()
 	if bin == "" {
@@ -208,7 +207,6 @@ func (s *Service) ReencodeWithSubs(ctx context.Context, clipPath, trimmedVTT str
 
 		fi, serr := os.Stat(tmpPath)
 		if serr != nil || fi.Size() <= maxSizeBytes || attempt >= 1 || maxVideoKbps <= 0 {
-			// still over budget after the corrective retry: keep the file, the caller's size check reports the failure
 			break
 		}
 		// rescale the cap by the measured overshoot and encode once more

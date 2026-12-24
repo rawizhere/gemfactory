@@ -23,22 +23,19 @@ import (
 
 var errIncompleteStream = errors.New("incomplete stream: video duration is shorter than expected")
 
-// ytdlp is the only code that starts yt-dlp: it owns the flags, retries, CDN fallback and error reading.
 type ytdlp struct {
 	cfg    *settings.Provider
 	logger *slog.Logger
 	run    runner
-	wait   func(ctx context.Context, d time.Duration) error // pause between retries
+	wait   func(ctx context.Context, d time.Duration) error
 }
 
-// ytdlpRun describes one yt-dlp process.
 type ytdlpRun struct {
 	args   []string
 	dir    string
-	onLine func(line string) bool // sees each output line; true marks progress, which stays out of stderr
+	onLine func(line string) (isProgress bool)
 }
 
-// runner starts yt-dlp and waits for it. A failed run returns a *ytdlpError.
 type runner func(ctx context.Context, r ytdlpRun) (stdout []byte, stderr string, err error)
 
 func newYTDLP(cfg *settings.Provider, logger *slog.Logger) *ytdlp {
@@ -54,7 +51,6 @@ func sleep(ctx context.Context, d time.Duration) error {
 	}
 }
 
-// maxStderr caps the captured error output of one run.
 const maxStderr = 64 << 10
 
 func execYTDLP(ctx context.Context, r ytdlpRun) ([]byte, string, error) {
@@ -118,7 +114,6 @@ func (w *lineWriter) emit(b []byte) {
 	}
 }
 
-// EnsureYTDLP reports whether yt-dlp is in PATH (installed by the image).
 func EnsureYTDLP() error {
 	if _, err := exec.LookPath("yt-dlp"); err != nil {
 		return fmt.Errorf("yt-dlp not found in PATH: %w", err)
@@ -148,21 +143,18 @@ func updateToNightly(parent context.Context) {
 	_, _, _ = execYTDLP(ctx, ytdlpRun{args: []string{"--update-to", "nightly"}})
 }
 
-// writeInfo saves the video's info dict as <base>.info.json.
 func (y *ytdlp) writeInfo(ctx context.Context, url, base, cookie string) error {
 	args := append(y.baseArgs(ctx, cookie), "--write-info-json", "--skip-download", "-o", base, "--", url)
 	_, _, err := y.run(ctx, ytdlpRun{args: args})
 	return err
 }
 
-// infoJSON returns the info dict of url.
 func (y *ytdlp) infoJSON(ctx context.Context, url, cookie string, extra ...string) ([]byte, error) {
 	args := append(append(y.baseArgs(ctx, cookie), extra...), "-J", "--", url)
 	out, _, err := y.run(ctx, ytdlpRun{args: args})
 	return out, err
 }
 
-// savePages saves X's API responses for url as .dump files in dir.
 func (y *ytdlp) savePages(ctx context.Context, url, dir, cookie string) error {
 	// Without --use-extractors yt-dlp would also follow links found in the post.
 	args := append(y.baseArgs(ctx, cookie), "--ignore-no-formats-error", "--write-pages", "--use-extractors", "twitter", "-J", "--", url)
@@ -170,7 +162,6 @@ func (y *ytdlp) savePages(ctx context.Context, url, dir, cookie string) error {
 	return err
 }
 
-// downloadPostVideo downloads an already extracted info dict to <base>.mp4, which saves a second Instagram API call.
 func (y *ytdlp) downloadPostVideo(ctx context.Context, info json.RawMessage, base, cookie string) (string, error) {
 	infoPath := base + ".info.json"
 	if err := os.WriteFile(infoPath, info, 0644); err != nil {
@@ -188,10 +179,8 @@ func (y *ytdlp) downloadPostVideo(ctx context.Context, info json.RawMessage, bas
 	return base + ".mp4", nil
 }
 
-// subtitleDownloadAttempts is how many times a failing subtitle download is tried before giving up.
 const subtitleDownloadAttempts = 3
 
-// subtitles saves the lang track as <base>.<lang>.vtt.
 func (y *ytdlp) subtitles(ctx context.Context, url, lang, base, cookie string) error {
 	args := append(y.baseArgs(ctx, cookie),
 		"--write-sub",
@@ -219,34 +208,31 @@ func (y *ytdlp) subtitles(ctx context.Context, url, lang, base, cookie string) e
 	}
 }
 
-// dlOpts describes one yt-dlp download; endMs > startMs cuts that section via --download-sections.
 type dlOpts struct {
 	req            ClipRequest
 	out, cookie    string
 	startMs, endMs float64
 	vertical       bool
-	infoPath       string // info.json saved by writeInfo; the CDN choice reads it instead of asking YouTube again
+	infoPath       string
 	onProgress     func(ProgressUpdate)
 
-	fallback bool   // fetch with other YouTube clients after an incomplete stream
-	loadInfo string // download from this info.json instead of the URL
+	otherClients bool
+	loadInfo     string
 }
 
 func (o dlOpts) sectionMs() float64 { return max(o.endMs-o.startMs, 0) }
 
-// download fetches the media into o.out. A stream shorter than asked for is fetched once more through other YouTube clients.
 func (y *ytdlp) download(ctx context.Context, o dlOpts) error {
 	err := y.downloadViaCDN(ctx, o)
 	if errors.Is(err, errIncompleteStream) {
 		y.logger.Warn("incomplete stream detected, retrying with fallback fetch strategy", slog.String("url", o.req.URL), slog.Any("error", err))
 		_ = os.Remove(o.out)
-		o.fallback, o.infoPath = true, ""
+		o.otherClients, o.infoPath = true, ""
 		err = y.downloadViaCDN(ctx, o)
 	}
 	return err
 }
 
-// downloadViaCDN runs the download according to YTDLP_CDN_STRATEGY.
 func (y *ytdlp) downloadViaCDN(ctx context.Context, o dlOpts) error {
 	strategy := y.cfg.Value(ctx, settings.YTDLPCDNStrategy)
 	if strategy == "fallback_first" && IsYouTubeURL(o.req.URL) {
@@ -275,7 +261,7 @@ func (y *ytdlp) downloadOnce(ctx context.Context, o dlOpts) error {
 	expectedMs := o.sectionMs()
 	format := formatSelector(o.req.Quality, o.req.HQ, o.req.Shorts, o.req.AudioOnly, o.vertical)
 	args := append(y.baseArgs(ctx, o.cookie), "-f", format, "--newline")
-	if o.fallback {
+	if o.otherClients {
 		args = append(args, fallbackFetchArgs()...)
 	}
 	if !o.req.AudioOnly {
@@ -339,7 +325,6 @@ func (y *ytdlp) downloadOnce(ctx context.Context, o dlOpts) error {
 	return nil
 }
 
-// baseArgs returns the common flags for every yt-dlp invocation.
 func (y *ytdlp) baseArgs(ctx context.Context, cookieFile string) []string {
 	socketTimeout := y.cfg.Int(ctx, settings.YTDLPSocketTimeout)
 	args := []string{
@@ -350,7 +335,6 @@ func (y *ytdlp) baseArgs(ctx context.Context, cookieFile string) []string {
 		"--remote-components", "ejs:github",
 		"-N", "4",
 		"--add-header", "Accept-Language:en-US,en;q=0.9",
-		"--extractor-args", "youtube:lang=en",
 		// mweb keeps DASH alive now that web is SABR'd; web_safari adds an HLS fallback.
 		"--extractor-args", "youtube:player_client=default,mweb,web_safari",
 		"--progress-template", "download:[download] %(progress._percent_str)s of %(progress._total_bytes_estimate_str|progress._total_bytes_str)s at %(progress._speed_str)s ETA %(progress._eta_str)s",
@@ -407,8 +391,6 @@ func FormatHumanSize(raw string) string {
 	return format.Bytes(int64(bytes))
 }
 
-// formatSelector picks the yt-dlp -f expression for the given quality tier.
-// Vertical videos are capped by width so their full height fits the tier.
 func formatSelector(quality string, hq, shorts, audioOnly, vertical bool) string {
 	if audioOnly {
 		return "bestaudio/best"
@@ -419,7 +401,6 @@ func formatSelector(quality string, hq, shorts, audioOnly, vertical bool) string
 	}
 	switch {
 	case shorts && hq:
-		// No caps: best stream of any codec; the re-encode step fits it into the Telegram size limit.
 		return "bestvideo+bestaudio/best"
 	case shorts:
 		return "bestvideo[vcodec^=avc1]+bestaudio[acodec^=mp4a]/bestvideo[ext=mp4]+bestaudio[ext=m4a]/bestvideo+bestaudio/best"
@@ -436,7 +417,6 @@ func formatSelector(quality string, hq, shorts, audioOnly, vertical bool) string
 	}
 }
 
-// parseYTDLPProgress parses a "[download] 42.0% of 25.40MiB at 4.12MiB/s ETA 00:03" line.
 func parseYTDLPProgress(line string) (ProgressUpdate, bool) {
 	m := ytDlpProgressRe.FindStringSubmatch(line)
 	if m == nil {
@@ -459,8 +439,6 @@ func parseYTDLPProgress(line string) (ProgressUpdate, bool) {
 	return upd, true
 }
 
-// parseSectionProgress parses ffmpeg's "size=... time=... bitrate=... speed=..." status line of a
-// --download-sections fetch; speed is shown as throughput (bitrate x speed) when both are known.
 func parseSectionProgress(line string, expectedMs float64) (ProgressUpdate, bool) {
 	tm := ffmpegSectionTimeRe.FindStringSubmatch(line)
 	if tm == nil || expectedMs <= 0 {

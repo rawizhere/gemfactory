@@ -10,7 +10,6 @@ import (
 	"gemfactory/internal/model"
 )
 
-// memArtists keeps artists like the table does: names are unique with case.
 type memArtists struct {
 	model.ArtistRepository
 	rows []model.Artist
