@@ -178,7 +178,7 @@ var translatePost = translate.Post
 
 func (s *Service) captionInRequestedLang(ctx context.Context, job *Job, manifestPath string, m *postManifest) string {
 	lang := job.Request.CaptionLang
-	if lang == "" || job.Request.NoDesc || m.TweetText == "" {
+	if lang == "" || m.TweetText == "" {
 		return m.Caption
 	}
 	if text := m.TranslationsByLang[lang]; text != "" {

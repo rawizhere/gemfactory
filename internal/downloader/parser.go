@@ -232,13 +232,13 @@ func tweetID(raw string) string {
 	return ""
 }
 
-// CaptionLang returns the canonical form of lang, or "" when raw is not a tweet or lang is not a two-letter tag such as en or pt-BR.
+// CaptionLang returns "ru" or "en", the languages tweets are translated into, or "" for anything else.
 func CaptionLang(raw, lang string) string {
-	base, _, _ := strings.Cut(lang, "-")
-	if tweetID(raw) == "" || len(base) != 2 || !IsValidLangTag(lang) {
+	lang = strings.ToLower(lang)
+	if tweetID(raw) == "" || lang != "ru" && lang != "en" {
 		return ""
 	}
-	return language.Make(lang).String()
+	return lang
 }
 
 // IsPostURL reports whether raw is an Instagram post/reel or an X status: a post that may hold photos and videos.
@@ -298,6 +298,7 @@ func DetectImplicitClips(text string) []*ParsedCommand {
 
 // ParseDirectFlags scans a bare-link message for command flags; lang is empty unless it is the only other word and follows the link.
 func ParseDirectFlags(text string) (hq, noDesc bool, lang string) {
+	// shortcut: repeats hq and nodesc from parseArgs; share the matching if direct links get another flag.
 	seenURL, words := false, 0
 	for _, arg := range strings.Fields(text) {
 		switch {

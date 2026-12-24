@@ -93,7 +93,7 @@ func TestParseDirectFlagsLang(t *testing.T) {
 
 func TestCaptionLang(t *testing.T) {
 	const tweet = "https://x.com/u/status/1"
-	for lang, want := range map[string]string{"en": "en", "EN": "en", "pt-br": "pt-BR", "wow": "", "zz": "", "": ""} {
+	for lang, want := range map[string]string{"en": "en", "RU": "ru", "kr": "", "no": "", "": ""} {
 		require.Equal(t, want, CaptionLang(tweet, lang), "lang %q", lang)
 	}
 	require.Empty(t, CaptionLang("https://www.instagram.com/p/ABC123/", "en"), "only tweets are translated")

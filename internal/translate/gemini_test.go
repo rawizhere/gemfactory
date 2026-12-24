@@ -73,3 +73,12 @@ func TestPostSendsWholeTextAndKeepsLineBreaks(t *testing.T) {
 	require.Contains(t, body, "English")
 	require.NotContains(t, body, "Russian", "the subtitle prompt must not leak into posts")
 }
+
+func TestInTargetScript(t *testing.T) {
+	require.False(t, inTargetScript("첫 줄\n둘째 줄 #sooyi", "en"))
+	require.False(t, inTargetScript("ありがとう", "ru"))
+	require.False(t, inTargetScript("Thank you", "ru"))
+	require.True(t, inTargetScript("First line #수이 #첫번째태그", "en"))
+	require.True(t, inTargetScript("Новый клип aespa WHIPLASH https://youtu.be/abcdefghijk", "ru"))
+	require.True(t, inTargetScript("#수이 🫧", "en"), "nothing to translate")
+}

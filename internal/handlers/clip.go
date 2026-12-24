@@ -77,6 +77,9 @@ func (h *ClipHandlers) DirectLink(ctx context.Context, message *telego.Message, 
 	chatID := message.Chat.ID
 	hq, noDesc, lang := downloader.ParseDirectFlags(message.Text)
 	captionLang := downloader.CaptionLang(rawURL, lang)
+	if noDesc {
+		captionLang = ""
+	}
 	needsClipBuilder := captionLang == "" && h.boolSetting(ctx, settings.WidgetClipEnabled)
 	if needsClipBuilder && h.sendClipWidget(ctx, chatID, rawURL, message.MessageID) {
 		return
@@ -115,7 +118,7 @@ func (h *ClipHandlers) Help(ctx context.Context, message *telego.Message) {
 				"• Standard quality — Up to " + fmt.Sprintf("%.0f", h.maxSeconds(ctx, false)/60) + " minutes per clip\n" +
 				"• An end beyond the video length means \"to the end\"\n" +
 				"• Direct links: Send YouTube Shorts, TikTok, Instagram or X posts directly without commands\n" +
-				"• X posts: Add a language after the link to translate the caption, e.g. <code>https://x.com/user/status/123 en</code>\n" +
+				"• X posts: Add <code>ru</code> or <code>en</code> after the link to translate the caption, e.g. <code>https://x.com/user/status/123 en</code>\n" +
 				"Example: <code>/clip https://youtu.be/X56FLo6qslE 0:26 0:32 720p</code>"
 		case "gif":
 			text = "<b>/gif</b> — Cut clip without audio\n\n" +

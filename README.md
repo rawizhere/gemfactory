@@ -24,7 +24,7 @@ Telegram bot for tracking music releases and downloading media clips.
 - `/subs [url] [start] [end] [lang] [720p] [hq] [nollm]` - Cut clip with burned-in subtitles; `nollm` uses YouTube auto-translate, skipping AI providers
 - `/gif [url] [start] [end]` - Download clip as GIF
 - `/mp3 [url] [start] [end]` - Extract audio track; without times, the full track
-- `[X post url] [lang]` - Download an X post; with a language (e.g. `en`) the caption is translated via Gemini
+- `[X post url] [ru|en]` - Download an X post; with `ru` or `en` the caption is translated via Gemini
 
 ### Admin Commands
 - `/add_artist [name] [-f|-m]` - Add artist to list
