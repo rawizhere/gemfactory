@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -242,6 +243,40 @@ func TestRescrapeKeepsOtherReleasesOfTheDay(t *testing.T) {
 	}
 }
 
+func TestNewPostUpdatesItsOwnAlbum(t *testing.T) {
+	day := time.Date(2026, time.May, 1, 0, 0, 0, 0, time.UTC)
+	repo := &mockReleaseRepo{}
+	svc := &ReleaseService{repo: repo, logger: slog.New(slog.DiscardHandler)}
+	stored := []model.Release{
+		{ReleaseID: 1, ArtistID: 1, Title: "Beta", AlbumName: "Beta", TitleTrack: "Song", Date: day, SourceURL: "https://x/1"},
+		{ReleaseID: 2, ArtistID: 1, Title: "Alpha", AlbumName: "Alpha", Date: day, SourceURL: "https://x/2"},
+	}
+	scraped := model.Release{ArtistID: 1, Title: "Alpha", AlbumName: "Alpha", TitleTrack: "SONG", Date: day, SourceURL: "https://x/3"}
+	stored, err := svc.upsert(context.Background(), &scraped, stored)
+	require.NoError(t, err)
+	require.Empty(t, repo.deleted)
+	require.Equal(t, 2, repo.updated[0].ReleaseID)
+	require.Len(t, stored, 2)
+
+	gamma := model.Release{ArtistID: 1, Title: "Gamma", AlbumName: "Gamma", TitleTrack: "Song", Date: day, SourceURL: "https://x/4"}
+	_, err = svc.upsert(context.Background(), &gamma, stored)
+	require.NoError(t, err)
+	require.Len(t, repo.created, 1, "one song on two albums is two releases")
+}
+
+func TestFailedSaveKeepsDuplicates(t *testing.T) {
+	day := time.Date(2026, time.May, 1, 0, 0, 0, 0, time.UTC)
+	repo := &mockReleaseRepo{errUpdate: errors.New("timeout")}
+	svc := &ReleaseService{repo: repo, logger: slog.New(slog.DiscardHandler)}
+	stored := []model.Release{
+		{ReleaseID: 1, ArtistID: 1, Title: "A", AlbumName: "A", Date: day},
+		{ReleaseID: 2, ArtistID: 1, Title: "A", AlbumName: "A", MV: "https://youtu.be/a", Date: day},
+	}
+	_, err := svc.upsert(context.Background(), &model.Release{ArtistID: 1, Title: "A", AlbumName: "A", Date: day}, stored)
+	require.Error(t, err)
+	require.Empty(t, repo.deleted)
+}
+
 func TestPlaceholderTitleKeepsTheStoredOne(t *testing.T) {
 	day := time.Date(2026, time.May, 1, 0, 0, 0, 0, time.UTC)
 	repo := &mockReleaseRepo{}
@@ -261,7 +296,8 @@ func TestPlaceholderTitleKeepsTheStoredOne(t *testing.T) {
 
 func TestDropPlaceholdersTitleTrack(t *testing.T) {
 	for track, want := range map[string]string{
-		"TBA": "", "To Be Announced (TBA)": "", "N/A": "", "Alpha / TBA": "Alpha / TBA", "Football": "Football",
+		"TBA": "", "To Be Announced (TBA)": "", "N/A": "", "Alpha / TBA": "Alpha / TBA",
+		"To Be Announced (title track)": "", "사랑 / TBA": "사랑 / TBA", "Football": "Football",
 	} {
 		r := model.Release{TitleTrack: track}
 		dropPlaceholders(&r)

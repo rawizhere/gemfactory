@@ -34,7 +34,7 @@ type Service struct {
 	jobs       map[string]*job
 	order      []string
 
-	postFileLocks map[string]*sync.Mutex
+	fileLocks     map[string]*sync.Mutex
 	translatePost func(ctx context.Context, cfg translate.Config, text, lang string) (string, error)
 }
 
@@ -49,7 +49,7 @@ func NewService(cookies model.CookieRepository, cfg *settings.Provider, dataDir 
 		subs:    &subtitles{cfg: cfg, ytdlp: yt, logger: logger, wait: sleep},
 		jobs:    make(map[string]*job),
 
-		postFileLocks: make(map[string]*sync.Mutex),
+		fileLocks:     make(map[string]*sync.Mutex),
 		translatePost: translate.Post,
 	}
 	s.cond = sync.NewCond(&s.mu)
@@ -119,12 +119,10 @@ func (s *Service) Submit(ctx context.Context, req ClipRequest, w Watcher) error 
 			s.mu.Unlock()
 			return nil
 		case j.status == statusDone && !j.result.TranslationFailed && j.result.onDisk():
-			res := j.result
-			wt := watch(w)
-			wt.show(j.state)
+			state, res := j.state, j.result
 			s.mu.Unlock()
 			go func() {
-				wt.close()
+				w.Update(state)
 				w.Done(res)
 			}()
 			return nil
@@ -193,12 +191,13 @@ func (s *Service) produceClip(ctx context.Context, j *job) (Result, error) {
 		if err != nil {
 			return Result{}, err
 		}
-		if clamped := s.outputPath(j, c.startMs, c.endMs); clamped != clipPath {
-			c.path = clamped
-			if marker := readCacheHit(clamped); marker != nil {
-				return s.cachedResult(j, clamped, marker), nil
-			}
-		}
+		c.path = s.outputPath(j, c.startMs, c.endMs)
+	}
+	// Two requests past the video's end clamp to one file; the later job takes it from the cache.
+	unlock := s.lockFiles(c.path)
+	defer unlock()
+	if marker := readCacheHit(c.path); marker != nil {
+		return s.cachedResult(j, c.path, marker), nil
 	}
 
 	var translation string

@@ -243,7 +243,8 @@ func (y *ytdlp) downloadFallbackFirst(ctx context.Context, o dlOpts) error {
 	err = y.downloadWithInfoJSON(ctx, o, rawJSON)
 	if err != nil && cached && ctx.Err() == nil && !errors.Is(err, errIncompleteStream) {
 		y.logger.Warn("download from the saved info json failed, asking YouTube again", slog.String("url", o.req.URL), slog.Any("error", err))
-		return y.downloadOnce(ctx, o)
+		o.infoPath = ""
+		return y.downloadFallbackFirst(ctx, o)
 	}
 	return err
 }

@@ -64,7 +64,7 @@ func isPostJob(req ClipRequest) bool {
 }
 
 func (s *Service) producePost(ctx context.Context, j *job) (Result, error) {
-	unlock := s.lockPostFiles(j.videoID)
+	unlock := s.lockFiles(j.videoID)
 	defer unlock()
 
 	dir := s.workbenchDir(j.videoID)
@@ -140,13 +140,13 @@ func (s *Service) producePost(ctx context.Context, j *job) (Result, error) {
 	return s.postResult(ctx, j, manifestPath, m, media), nil
 }
 
-// lockPostFiles keeps two jobs for one post, each with its own caption language, from writing the same files.
-func (s *Service) lockPostFiles(videoID string) (unlock func()) {
+// lockFiles keeps two jobs from writing the same files; key is a post ID or an output path.
+func (s *Service) lockFiles(key string) (unlock func()) {
 	s.mu.Lock()
-	files := s.postFileLocks[videoID]
+	files := s.fileLocks[key]
 	if files == nil {
 		files = &sync.Mutex{}
-		s.postFileLocks[videoID] = files
+		s.fileLocks[key] = files
 	}
 	s.mu.Unlock()
 

@@ -2,6 +2,7 @@ package settings
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -84,4 +85,22 @@ func TestIntZero(t *testing.T) {
 	var p *Provider
 	require.Equal(t, 0, p.Int(context.Background(), YTDLPRetries), "zero is in the allowed range")
 	require.Equal(t, 24, p.Int(context.Background(), DownloadRetentionHours), "zero is below the allowed range")
+}
+
+type flakyRepo struct {
+	model.ConfigRepository
+	err error
+}
+
+func (r *flakyRepo) GetAll(context.Context) ([]model.Config, error) {
+	return []model.Config{{Key: "DOWNLOAD_CONCURRENCY", Value: "1"}}, r.err
+}
+
+func TestFailedReloadKeepsTheLastValues(t *testing.T) {
+	repo := &flakyRepo{}
+	p := New(repo)
+	require.Equal(t, 1, p.Int(context.Background(), DownloadConcurrency))
+	repo.err = errors.New("db down")
+	p.Invalidate()
+	require.Equal(t, 1, p.Int(context.Background(), DownloadConcurrency))
 }

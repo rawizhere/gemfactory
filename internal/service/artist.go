@@ -95,10 +95,10 @@ func (s *ArtistService) Import(ctx context.Context, byGender map[model.Gender][]
 			models = append(models, model.Artist{Name: name, Gender: gender, IsActive: true})
 		}
 	}
-	if err := s.repo.Upsert(ctx, models); err != nil {
+	if added, err = s.repo.InsertNew(ctx, models); err != nil {
 		return 0, nil, fmt.Errorf("failed to import artists: %w", err)
 	}
-	return len(models), skipped, nil
+	return added, skipped, nil
 }
 
 // ArtistPatch lists the fields to change; nil leaves a field alone.

@@ -282,15 +282,20 @@ func (c *clipCard) change(f func(v *cardView)) {
 	}
 }
 
+// statusTimeout bounds one status edit: the job keeps its download slot until its cards are updated.
+const statusTimeout = 30 * time.Second
+
 func (c *clipCard) edit(content string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), statusTimeout)
+	defer cancel()
 	if c.isWidget {
-		return c.h.TG.EditMessageWidgetData(context.Background(), &telego.EditMessageWidgetDataParams{
+		return c.h.TG.EditMessageWidgetData(ctx, &telego.EditMessageWidgetDataParams{
 			ChatID:    telegoutil.ID(c.chatID),
 			MessageID: c.statusID,
 			ChatData:  content,
 		})
 	}
-	return c.h.TG.EditMessageText(context.Background(), c.chatID, c.statusID, content)
+	return c.h.TG.EditMessageText(ctx, c.chatID, c.statusID, content)
 }
 
 // Fail replaces the status message with the error.

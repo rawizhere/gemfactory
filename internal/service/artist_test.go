@@ -31,6 +31,17 @@ func (m *memArtists) Upsert(_ context.Context, artists []model.Artist) error {
 	return nil
 }
 
+func (m *memArtists) InsertNew(_ context.Context, artists []model.Artist) (int, error) {
+	n := 0
+	for _, a := range artists {
+		if !slices.ContainsFunc(m.rows, func(r model.Artist) bool { return r.Name == a.Name }) {
+			m.rows = append(m.rows, a)
+			n++
+		}
+	}
+	return n, nil
+}
+
 func (m *memArtists) DeactivateByNames(_ context.Context, names []string) (int, error) {
 	n := 0
 	for i := range m.rows {

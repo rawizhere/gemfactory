@@ -31,5 +31,6 @@ type ArtistRepository interface {
 	Update(ctx context.Context, artist *Artist) error
 	Delete(ctx context.Context, id int) error
 	Upsert(ctx context.Context, artists []Artist) error
+	InsertNew(ctx context.Context, artists []Artist) (int, error)
 	DeactivateByNames(ctx context.Context, names []string) (int, error)
 }

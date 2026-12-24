@@ -1,7 +1,6 @@
 package service
 
 import (
-	"regexp"
 	"strings"
 
 	"gemfactory/internal/model"
@@ -12,8 +11,12 @@ func sameRelease(row, other *model.Release) bool {
 	if !row.Date.Equal(other.Date) {
 		return false
 	}
-	otherPost := row.SourceURL != "" && other.SourceURL != "" && row.SourceURL != other.SourceURL
-	return sameText(row.AlbumName, other.AlbumName) || sameText(row.Title, other.Title) || row.AlbumName == "" && !otherPost
+	return sameText(row.AlbumName, other.AlbumName) || sameText(row.Title, other.Title) || row.AlbumName == "" && !otherPost(row, other)
+}
+
+// otherPost reports whether both rows name their source page and the pages differ.
+func otherPost(a, b *model.Release) bool {
+	return a.SourceURL != "" && b.SourceURL != "" && a.SourceURL != b.SourceURL
 }
 
 func sameText(a, b string) bool {
@@ -35,8 +38,11 @@ func fillEmpty(dst, src *model.Release) {
 	}
 }
 
-// tbaRegex matches a title track that says nothing but "TBA", so "Alpha / TBA" and "Football" stay.
-var tbaRegex = regexp.MustCompile(`(?i)^\W*(?:(?:tba|to be announced)\W*)+$`)
+// isTBA reports track names like "To Be Announced (TBA)", but not "Alpha / TBA".
+func isTBA(s string) bool {
+	low := strings.ToLower(strings.TrimSpace(s))
+	return low == "tba" || strings.HasPrefix(low, "to be announced")
+}
 
 // dropPlaceholders empties "N/A" fields and unannounced title tracks, so other code only checks for "".
 func dropPlaceholders(r *model.Release) {
@@ -45,7 +51,7 @@ func dropPlaceholders(r *model.Release) {
 			*f = ""
 		}
 	}
-	if tbaRegex.MatchString(r.TitleTrack) {
+	if isTBA(r.TitleTrack) {
 		r.TitleTrack = ""
 	}
 }

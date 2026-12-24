@@ -16,29 +16,30 @@ import (
 // falling back to environment variables and then to the key's default.
 // One Provider is shared by the app; writes through Set refresh the copy. A nil Provider reads env and defaults only.
 type Provider struct {
-	repo model.ConfigRepository
-	mu   sync.Mutex
-	vals map[string]string // key -> trimmed value; nil until loaded
-	subs []func()          // called after every Set
+	repo  model.ConfigRepository
+	mu    sync.Mutex
+	vals  map[string]string // key -> trimmed value; nil until loaded
+	stale bool              // vals must be read again
+	subs  []func()          // called after every Set
 }
 
 func New(repo model.ConfigRepository) *Provider {
 	return &Provider{repo: repo}
 }
 
-// load returns the cached values, reading the table on first use or after Invalidate.
-// A failed read is not cached, so the next call retries.
+// load returns the cached values, reading the table on first use or after Invalidate; after a failed read the old ones stay until the next call.
 func (p *Provider) load(ctx context.Context) map[string]string {
 	if p == nil || p.repo == nil {
 		return nil
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.vals == nil {
+	if p.vals == nil || p.stale {
 		rows, err := p.repo.GetAll(ctx)
 		if err != nil {
-			return nil
+			return p.vals
 		}
+		p.stale = false
 		p.vals = make(map[string]string, len(rows))
 		for _, c := range rows {
 			p.vals[c.Key] = strings.TrimSpace(c.Value)
@@ -47,13 +48,13 @@ func (p *Provider) load(ctx context.Context) map[string]string {
 	return p.vals
 }
 
-// Invalidate drops the cached table; the next read reloads it.
+// Invalidate makes the next read reload the table.
 func (p *Provider) Invalidate() {
 	if p == nil {
 		return
 	}
 	p.mu.Lock()
-	p.vals = nil
+	p.stale = true
 	p.mu.Unlock()
 }
 

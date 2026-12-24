@@ -169,6 +169,31 @@ func TestCDNFallbackAsksYouTubeAgainWhenTheSavedInfoFails(t *testing.T) {
 	err := s.ytdlp.downloadWithFallbackCDN(context.Background(), dlOpts{req: ClipRequest{URL: shortURL}, infoPath: saved}, errVideoServerDown)
 	require.ErrorIs(t, err, errVideoServerDown)
 	require.Equal(t, 1, f.count("-J"))
+
+	require.Error(t, s.ytdlp.downloadFallbackFirst(context.Background(), dlOpts{req: ClipRequest{URL: shortURL}, out: filepath.Join(t.TempDir(), "x.mp4"), infoPath: saved}))
+	require.Equal(t, 2, f.count("-J"))
+}
+
+func TestClampedClipIsMadeOnce(t *testing.T) {
+	f := &fakeYTDLP{release: make(chan struct{})}
+	s := newFakeService(t, f)
+	first, second := newRecorder(), newRecorder()
+	req := ClipRequest{URL: "https://youtu.be/abc123XYZ_-", Start: "0:10", End: "0:25", AudioOnly: true}
+	require.NoError(t, s.Submit(context.Background(), req, first))
+	req.End = "0:30"
+	require.NoError(t, s.Submit(context.Background(), req, second))
+	require.Eventually(t, func() bool { return first.last().Title != "" && second.last().Title != "" }, 5*time.Second, time.Millisecond)
+	time.Sleep(20 * time.Millisecond)
+	require.Equal(t, 1, f.count("--load-info-json"), "the second job waits for the same output file")
+	close(f.release)
+	for _, w := range []*recorder{first, second} {
+		select {
+		case <-w.done:
+		case <-w.failed:
+		case <-time.After(5 * time.Second):
+			t.Fatal("job hangs")
+		}
+	}
 }
 
 func TestFailedJobReportsTheCauseAndStartsOver(t *testing.T) {

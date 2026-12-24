@@ -171,9 +171,9 @@ func (s *ReleaseService) upsert(ctx context.Context, release *model.Release, exi
 	}
 	match.UpdatedAt = time.Now()
 
-	// Merge and drop duplicates of the updated row; merged fields must not make more rows match.
+	// Merge duplicates of the updated row; merged fields must not make more rows match.
 	updated := *match
-	var dropped []int
+	var duplicates []int
 	for i := range existing {
 		r := &existing[i]
 		if r.ReleaseID == match.ReleaseID || !sameRelease(r, &updated) {
@@ -182,22 +182,30 @@ func (s *ReleaseService) upsert(ctx context.Context, release *model.Release, exi
 		duplicate := *r
 		dropPlaceholders(&duplicate)
 		fillEmpty(match, &duplicate)
-		if s.repo.Delete(ctx, r.ReleaseID) == nil {
-			dropped = append(dropped, r.ReleaseID)
-		}
+		duplicates = append(duplicates, r.ReleaseID)
 	}
 
+	// Save first: a duplicate may hold the only copy of a link.
 	if err := s.repo.Update(ctx, match); err != nil {
 		return existing, err
 	}
-	return slices.DeleteFunc(existing, func(r model.Release) bool { return slices.Contains(dropped, r.ReleaseID) }), nil
+	return slices.DeleteFunc(existing, func(r model.Release) bool {
+		return slices.Contains(duplicates, r.ReleaseID) && s.repo.Delete(ctx, r.ReleaseID) == nil
+	}), nil
 }
 
-// findExisting returns the same-date row matching release: same source URL first, then same title track, then any duplicate.
+// findExisting returns the same-date row matching release, trying the surest sign first.
 func findExisting(existing []model.Release, release *model.Release) *model.Release {
+	// One song on two albums from two posts is two releases.
+	sameSong := func(r *model.Release) bool {
+		return sameText(r.TitleTrack, release.TitleTrack) && (r.AlbumName == "" || release.AlbumName == "" || !otherPost(r, release))
+	}
 	for _, matchRule := range []func(r *model.Release) bool{
 		func(r *model.Release) bool { return r.SourceURL != "" && r.SourceURL == release.SourceURL },
-		func(r *model.Release) bool { return sameText(r.TitleTrack, release.TitleTrack) },
+		func(r *model.Release) bool { return sameText(r.AlbumName, release.AlbumName) },
+		func(r *model.Release) bool { return sameText(r.Title, release.Title) },
+		func(r *model.Release) bool { return r.TitleTrack == release.TitleTrack && sameSong(r) },
+		sameSong,
 		func(r *model.Release) bool { return sameRelease(r, release) || sameRelease(release, r) },
 	} {
 		for i := range existing {
