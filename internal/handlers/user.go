@@ -65,6 +65,7 @@ func (h *UserHandlers) Help(ctx context.Context, message *telego.Message) {
 		"<code>/search</code> &lt;artist&gt; - Search releases by artist\n" +
 		"/artists - List tracked artists\n" +
 		"\nDirect links: Send TikTok, YouTube Shorts, Instagram or X posts (photos and videos) directly.\n" +
+		"X captions: Add a language after the link to translate, e.g. <code>&lt;url&gt; en</code>\n" +
 		"Topic help: <code>/help clip</code>, <code>/help subs</code>, etc.\n\n" +
 		fmt.Sprintf("Admin: @%s", h.Config.AdminUsername)
 	_ = h.TG.SendMessageWithMarkup(ctx, message.Chat.ID, text, h.Keyboard.GetMainKeyboard())

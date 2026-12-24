@@ -1,6 +1,10 @@
 package translate
 
 import (
+	"context"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -49,4 +53,23 @@ func TestBuildTranslateUserMsg(t *testing.T) {
 	require.Contains(t, msg, "Source language: English (en)")
 	require.Contains(t, msg, `Video context / Title: "Title"`)
 	require.Contains(t, msg, "1. a\n2. b")
+}
+
+func TestPostSendsWholeTextAndKeepsLineBreaks(t *testing.T) {
+	var body string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		data, _ := io.ReadAll(r.Body)
+		body = string(data)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"candidates": [{"content": {"parts": [{"text": "<post>\nFirst\n\nSecond\n</post>"}]}}]}`))
+	}))
+	defer srv.Close()
+	t.Setenv("GOOGLE_GEMINI_BASE_URL", srv.URL)
+
+	out, err := Post(context.Background(), Config{Key: "test", Model: "m", Prompt: "Target: Russian subtitles"}, "첫 줄\n\n둘째 줄", "en")
+	require.NoError(t, err)
+	require.Equal(t, "First\n\nSecond", out)
+	require.Contains(t, body, `첫 줄\n\n둘째 줄`)
+	require.Contains(t, body, "English")
+	require.NotContains(t, body, "Russian", "the subtitle prompt must not leak into posts")
 }

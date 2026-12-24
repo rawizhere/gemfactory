@@ -16,9 +16,13 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"time"
+	"unicode/utf16"
 
 	"log/slog"
+
+	"gemfactory/internal/translate"
 )
 
 // PostMedia is one downloaded photo or video of an Instagram/X post.
@@ -44,7 +48,11 @@ type postManifest struct {
 	Title   string   `json:"title"`
 	Tags    []string `json:"tags,omitempty"`
 	Caption string   `json:"caption"`
-	Items   []struct {
+
+	TweetText          string            `json:"tweet_text,omitempty"`
+	TranslationsByLang map[string]string `json:"translations_by_lang,omitempty"`
+
+	Items []struct {
 		Name  string `json:"name"`
 		Video bool   `json:"video"`
 	} `json:"items"`
@@ -56,16 +64,26 @@ func isPostJob(req ClipRequest) bool {
 }
 
 func (s *Service) runPost(ctx context.Context, job *Job) {
+	if media, caption, ok := s.preparePost(ctx, job); ok {
+		s.finishPost(job, media, caption)
+	}
+}
+
+func (s *Service) preparePost(ctx context.Context, job *Job) (media []PostMedia, caption string, ok bool) {
+	unlock := s.lockPostFiles(job.VideoID)
+	defer unlock()
+
 	dir := s.workbenchDir(job.VideoID)
 	manifestPath := filepath.Join(dir, job.VideoID+"_post.json")
-	if m, media := readPostManifest(manifestPath); m != nil {
+	isTweet := tweetID(job.Request.URL) != ""
+	m, media := readPostManifest(manifestPath)
+	if m != nil && (!isTweet || !m.predatesTweetText()) {
 		s.logger.Info("post cache hit", slog.String("job", job.ID))
 		s.reportStage(job, StageMetadata, m.Title)
 		if cbs := s.callbacksOf(job); cbs != nil && cbs.OnHashtags != nil && len(m.Tags) > 0 {
 			cbs.OnHashtags(m.Tags)
 		}
-		s.finishPost(job, media, m.Caption)
-		return
+		return media, s.captionInRequestedLang(ctx, job, manifestPath, m), true
 	}
 
 	s.setStatus(job, StatusDownloading)
@@ -79,11 +97,11 @@ func (s *Service) runPost(ctx context.Context, job *Job) {
 	src, err := s.fetchPostSource(ctx, job.Request.URL, cookieFile)
 	if err != nil {
 		s.fail(job, "post lookup failed: "+err.Error())
-		return
+		return nil, "", false
 	}
 	if len(src.items) == 0 {
 		s.fail(job, "post has no photos or videos")
-		return
+		return nil, "", false
 	}
 
 	meta := &SourceMeta{Description: src.text, Tags: textHashtags(src.text)}
@@ -97,7 +115,7 @@ func (s *Service) runPost(ctx context.Context, job *Job) {
 
 	s.reportStage(job, StageDownload, "")
 	limit := s.telegramFileLimitBytes(ctx)
-	media := make([]PostMedia, 0, len(src.items))
+	media = make([]PostMedia, 0, len(src.items))
 	for i, it := range src.items {
 		base := filepath.Join(dir, fmt.Sprintf("%s_%d", job.VideoID, i+1))
 		var p string
@@ -113,7 +131,7 @@ func (s *Service) runPost(ctx context.Context, job *Job) {
 		}
 		if err != nil {
 			s.fail(job, fmt.Sprintf("download failed (item %d/%d): %s", i+1, len(src.items), err))
-			return
+			return nil, "", false
 		}
 		if it.video {
 			// Same output contract as TikTok/Shorts: H.264/AAC mp4 within the size budget.
@@ -121,21 +139,104 @@ func (s *Service) runPost(ctx context.Context, job *Job) {
 			s.reportStage(job, StageReencode, "")
 			if p, err = s.ReencodeWithSubs(ctx, p, "", false, 0, nil); err != nil {
 				s.fail(job, "re-encode failed: "+err.Error())
-				return
+				return nil, "", false
 			}
 			if err := checkFileSize(p, limit); err != nil {
 				s.fail(job, err.Error())
-				return
+				return nil, "", false
 			}
 		}
 		media = append(media, PostMedia{Path: p, Video: it.video})
 		s.reportProgress(job, ProgressUpdate{Stage: StageDownload, Percent: (i + 1) * 100 / len(src.items)})
 	}
 
-	caption := FormatCaption(title, CaptionHashtags(meta))
-	writePostManifest(manifestPath, title, AllHashtags(meta), caption, media)
-	s.finishPost(job, media, caption)
+	m = newPostManifest(title, AllHashtags(meta), FormatCaption(title, CaptionHashtags(meta)), media)
+	if isTweet {
+		m.TweetText, m.Caption = src.text, formatPostCaption(src.text)
+	}
+	m.save(manifestPath)
 	s.logger.Info("post ready", slog.String("job", job.ID), slog.Int("items", len(media)))
+	return media, s.captionInRequestedLang(ctx, job, manifestPath, m), true
+}
+
+func (s *Service) lockPostFiles(videoID string) (unlock func()) {
+	s.mu.Lock()
+	files := s.postFileLocks[videoID]
+	if files == nil {
+		files = &sync.Mutex{}
+		s.postFileLocks[videoID] = files
+	}
+	s.mu.Unlock()
+
+	files.Lock()
+	return files.Unlock
+}
+
+const captionTranslateTimeout = 30 * time.Second
+
+var translatePost = translate.Post
+
+func (s *Service) captionInRequestedLang(ctx context.Context, job *Job, manifestPath string, m *postManifest) string {
+	lang := job.Request.CaptionLang
+	if lang == "" || job.Request.NoDesc || m.TweetText == "" {
+		return m.Caption
+	}
+	if text := m.TranslationsByLang[lang]; text != "" {
+		return formatPostCaption(text)
+	}
+
+	s.reportStage(job, StageTranslate, lang)
+	ctx, cancel := context.WithTimeout(ctx, captionTranslateTimeout)
+	defer cancel()
+	cfg := translate.ResolveConfig(ctx, s.cfg)
+	text, err := translatePost(ctx, cfg, m.TweetText, lang)
+	cbs := s.callbacksOf(job)
+	if err != nil {
+		s.logger.Warn("caption translation failed, keeping the original", slog.String("job", job.ID), slog.Any("error", err))
+		if cbs != nil && cbs.OnTranslationFailed != nil {
+			cbs.OnTranslationFailed()
+		}
+		return m.Caption
+	}
+	if cbs != nil && cbs.OnTranslation != nil {
+		cbs.OnTranslation("gemini/" + cfg.Model)
+	}
+	if m.TranslationsByLang == nil {
+		m.TranslationsByLang = map[string]string{}
+	}
+	m.TranslationsByLang[lang] = text
+	m.save(manifestPath)
+	return formatPostCaption(text)
+}
+
+// Telegram counts the limit after entity parsing: https://core.telegram.org/bots/api#sendvideo
+const telegramCaptionLimitUTF16 = 1024
+
+func formatPostCaption(text string) string {
+	text = truncateUTF16WithEllipsis(strings.TrimSpace(text), telegramCaptionLimitUTF16)
+	if text == "" {
+		return ""
+	}
+	first, rest, multiline := strings.Cut(text, "\n")
+	caption := "<b>" + html.EscapeString(first) + "</b>"
+	if multiline {
+		caption += "\n" + html.EscapeString(rest)
+	}
+	return caption
+}
+
+func truncateUTF16WithEllipsis(s string, limit int) string {
+	units, cut := 0, 0
+	for i, r := range s {
+		units += utf16.RuneLen(r)
+		if units > limit {
+			return strings.TrimSpace(s[:cut]) + "…"
+		}
+		if units < limit {
+			cut = i + len(string(r))
+		}
+	}
+	return s
 }
 
 func (s *Service) finishPost(job *Job, media []PostMedia, caption string) {
@@ -172,14 +273,22 @@ func readPostManifest(p string) (*postManifest, []PostMedia) {
 	return &m, media
 }
 
-func writePostManifest(p, title string, tags []string, caption string, media []PostMedia) {
-	m := postManifest{Title: title, Tags: tags, Caption: caption}
+func newPostManifest(title string, tags []string, caption string, media []PostMedia) *postManifest {
+	m := &postManifest{Title: title, Tags: tags, Caption: caption}
 	for _, it := range media {
 		m.Items = append(m.Items, struct {
 			Name  string `json:"name"`
 			Video bool   `json:"video"`
 		}{filepath.Base(it.Path), it.Video})
 	}
+	return m
+}
+
+func (m *postManifest) predatesTweetText() bool {
+	return m.TweetText == "" && m.Caption != ""
+}
+
+func (m *postManifest) save(p string) {
 	if data, err := json.Marshal(m); err == nil {
 		_ = os.WriteFile(p, data, 0644)
 	}

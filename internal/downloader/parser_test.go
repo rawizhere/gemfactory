@@ -65,13 +65,38 @@ func TestParseClipArgsNoDesc(t *testing.T) {
 }
 
 func TestParseDirectFlags(t *testing.T) {
-	hq, noDesc := ParseDirectFlags("https://www.youtube.com/shorts/abc123XYZ_- hq nodesc")
+	hq, noDesc, lang := ParseDirectFlags("https://www.youtube.com/shorts/abc123XYZ_- hq nodesc")
 	require.True(t, hq)
 	require.True(t, noDesc)
+	require.Empty(t, lang)
 
-	hq, noDesc = ParseDirectFlags("https://vm.tiktok.com/ZN8yL3o4D/")
+	hq, noDesc, lang = ParseDirectFlags("https://vm.tiktok.com/ZN8yL3o4D/")
 	require.False(t, hq)
 	require.False(t, noDesc)
+	require.Empty(t, lang)
+}
+
+func TestParseDirectFlagsLang(t *testing.T) {
+	const url = "https://x.com/u/status/1"
+	for text, want := range map[string]string{
+		url + " en":           "en",
+		url + " hq en":        "en",
+		url + "\nru":          "ru",
+		url + " so cute":      "",
+		"hi " + url:           "",
+		"look " + url + " en": "",
+	} {
+		_, _, lang := ParseDirectFlags(text)
+		require.Equal(t, want, lang, "message %q", text)
+	}
+}
+
+func TestCaptionLang(t *testing.T) {
+	const tweet = "https://x.com/u/status/1"
+	for lang, want := range map[string]string{"en": "en", "EN": "en", "pt-br": "pt-BR", "wow": "", "zz": "", "": ""} {
+		require.Equal(t, want, CaptionLang(tweet, lang), "lang %q", lang)
+	}
+	require.Empty(t, CaptionLang("https://www.instagram.com/p/ABC123/", "en"), "only tweets are translated")
 }
 
 func TestParseClipArgsShorts(t *testing.T) {

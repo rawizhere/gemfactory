@@ -75,16 +75,20 @@ func (h *ClipHandlers) DirectLink(ctx context.Context, message *telego.Message, 
 		return
 	}
 	chatID := message.Chat.ID
-	if h.boolSetting(ctx, settings.WidgetClipEnabled) && h.sendClipWidget(ctx, chatID, rawURL, message.MessageID) {
+	hq, noDesc, lang := downloader.ParseDirectFlags(message.Text)
+	captionLang := downloader.CaptionLang(rawURL, lang)
+	needsClipBuilder := captionLang == "" && h.boolSetting(ctx, settings.WidgetClipEnabled)
+	if needsClipBuilder && h.sendClipWidget(ctx, chatID, rawURL, message.MessageID) {
 		return
 	}
 	if downloader.IsDirectDownloadURL(rawURL) {
-		hq, noDesc := downloader.ParseDirectFlags(message.Text)
 		req := downloader.ClipRequest{
 			URL:    rawURL,
 			Shorts: true,
 			HQ:     hq,
 			NoDesc: noDesc,
+
+			CaptionLang: captionLang,
 		}
 		parsed := &downloader.ParsedCommand{URL: rawURL, Shorts: true, HQ: hq, NoDesc: noDesc}
 		h.submitClipJob(ctx, message.Chat.Type, chatID, parsed, req, message.MessageID)
@@ -111,6 +115,7 @@ func (h *ClipHandlers) Help(ctx context.Context, message *telego.Message) {
 				"• Standard quality — Up to " + fmt.Sprintf("%.0f", h.maxSeconds(ctx, false)/60) + " minutes per clip\n" +
 				"• An end beyond the video length means \"to the end\"\n" +
 				"• Direct links: Send YouTube Shorts, TikTok, Instagram or X posts directly without commands\n" +
+				"• X posts: Add a language after the link to translate the caption, e.g. <code>https://x.com/user/status/123 en</code>\n" +
 				"Example: <code>/clip https://youtu.be/X56FLo6qslE 0:26 0:32 720p</code>"
 		case "gif":
 			text = "<b>/gif</b> — Cut clip without audio\n\n" +
@@ -298,10 +303,13 @@ type clipTaskState struct {
 	statusLine    string
 	translating   string
 	translatedVia string
-	hashtags      []string
-	url           string
-	done          bool
-	lastRender    string
+
+	translationFailed bool
+
+	hashtags   []string
+	url        string
+	done       bool
+	lastRender string
 }
 
 func initialTaskState(req downloader.ClipRequest) clipTaskState {
@@ -392,6 +400,9 @@ func (h *ClipHandlers) newCallbacks(chatID int64, statusID int, isWidget bool, p
 		}
 		mu.Lock()
 		defer mu.Unlock()
+		if state.translationFailed {
+			_, _ = h.TG.SendMessageRaw(bgCtx, chatID, "Couldn't translate the caption, so it stays in the original language. Send the link again to retry.", replyToMsgID)
+		}
 		if statusID > 0 {
 			if (req.Shorts && req.Start == "" && req.End == "") || h.shouldDeleteStatus(bgCtx) {
 				_ = h.TG.DeleteMessage(bgCtx, chatID, statusID)
@@ -405,8 +416,9 @@ func (h *ClipHandlers) newCallbacks(chatID int64, statusID int, isWidget bool, p
 	}
 
 	return &downloader.ClipCallbacks{
-		OnHashtags:    func(tags []string) { update(func() { state.hashtags = tags }) },
-		OnTranslation: func(providerModel string) { update(func() { state.translatedVia = providerModel }) },
+		OnHashtags:          func(tags []string) { update(func() { state.hashtags = tags }) },
+		OnTranslation:       func(providerModel string) { update(func() { state.translatedVia = providerModel }) },
+		OnTranslationFailed: func() { update(func() { state.translationFailed = true }) },
 
 		OnTranslateAttempt: func(providerModel string) {
 			update(func() {

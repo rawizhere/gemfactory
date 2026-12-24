@@ -31,6 +31,8 @@ type ClipRequest struct {
 	Shorts    bool   // download whole short, best quality
 	AudioOnly bool   // extract mp3
 	NoDesc    bool   // send the result without a caption
+
+	CaptionLang string // empty = original caption
 }
 
 // JobStatus is the lifecycle state of a download job.
@@ -87,6 +89,8 @@ type Service struct {
 	activeJobs  int
 	jobs        map[string]*Job
 	order       []string
+
+	postFileLocks map[string]*sync.Mutex
 }
 
 func NewService(cookies model.CookieRepository, cfg *settings.Provider, dataDir string, concurrency int, logger *slog.Logger) *Service {
@@ -100,6 +104,8 @@ func NewService(cookies model.CookieRepository, cfg *settings.Provider, dataDir 
 		logger:      logger,
 		jobs:        make(map[string]*Job),
 		concurrency: concurrency,
+
+		postFileLocks: make(map[string]*sync.Mutex),
 	}
 	s.cond = sync.NewCond(&s.mu)
 	return s
@@ -244,14 +250,15 @@ type ProgressUpdate struct {
 
 // ClipCallbacks receives progress events for one job. All fields optional.
 type ClipCallbacks struct {
-	OnStage            func(stage, detail string)
-	OnHashtags         func(tags []string)
-	OnTranslation      func(providerModel string)
-	OnTranslateAttempt func(providerModel string) // fired before the Gemini request
-	OnProgress         func(p ProgressUpdate)     // throttled
-	OnDone             func(path, caption string)
-	OnPostDone         func(media []PostMedia, caption string) // Instagram/X posts; falls back to OnDone with the first item
-	OnError            func(message string)                    // user-facing text
+	OnStage             func(stage, detail string)
+	OnHashtags          func(tags []string)
+	OnTranslation       func(providerModel string)
+	OnTranslationFailed func()
+	OnTranslateAttempt  func(providerModel string) // fired before the Gemini request
+	OnProgress          func(p ProgressUpdate)     // throttled
+	OnDone              func(path, caption string)
+	OnPostDone          func(media []PostMedia, caption string) // Instagram/X posts; falls back to OnDone with the first item
+	OnError             func(message string)                    // user-facing text
 }
 
 // Stage names reported via ClipCallbacks.OnStage.

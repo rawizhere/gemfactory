@@ -232,6 +232,15 @@ func tweetID(raw string) string {
 	return ""
 }
 
+// CaptionLang returns the canonical form of lang, or "" when raw is not a tweet or lang is not a two-letter tag such as en or pt-BR.
+func CaptionLang(raw, lang string) string {
+	base, _, _ := strings.Cut(lang, "-")
+	if tweetID(raw) == "" || len(base) != 2 || !IsValidLangTag(lang) {
+		return ""
+	}
+	return language.Make(lang).String()
+}
+
 // IsPostURL reports whether raw is an Instagram post/reel or an X status: a post that may hold photos and videos.
 func IsPostURL(raw string) bool {
 	return instagramShortcode(raw) != "" || tweetID(raw) != ""
@@ -287,21 +296,28 @@ func DetectImplicitClips(text string) []*ParsedCommand {
 	return cmds
 }
 
-// ParseDirectFlags scans a bare-link message for command flags; everything else is ignored.
-// debt: second flag switch next to ParseClipArgs; merge into it if direct links ever need more flags.
-func ParseDirectFlags(text string) (hq, noDesc bool) {
+// ParseDirectFlags scans a bare-link message for command flags; lang is empty unless it is the only other word and follows the link.
+func ParseDirectFlags(text string) (hq, noDesc bool, lang string) {
+	seenURL, words := false, 0
 	for _, arg := range strings.Fields(text) {
-		if strings.Contains(arg, "http") {
-			continue
-		}
-		switch arg {
-		case "hq":
+		switch {
+		case strings.Contains(arg, "http"):
+			seenURL = true
+		case arg == "hq":
 			hq = true
-		case "nodesc":
+		case arg == "nodesc":
 			noDesc = true
+		default:
+			words++
+			if seenURL {
+				lang = arg
+			}
 		}
 	}
-	return hq, noDesc
+	if words != 1 {
+		lang = ""
+	}
+	return hq, noDesc, lang
 }
 
 func ExtractFirstURL(text string) string {
