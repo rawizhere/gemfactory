@@ -26,12 +26,11 @@ func (a *Artist) IsFemale() bool {
 
 type ArtistRepository interface {
 	GetByID(ctx context.Context, id int) (*Artist, error)
-	GetByName(ctx context.Context, name string) (*Artist, error)
 	GetAll(ctx context.Context) ([]Artist, error)
 	GetActive(ctx context.Context) ([]Artist, error)
-	Create(ctx context.Context, artist *Artist) error
 	Update(ctx context.Context, artist *Artist) error
 	Delete(ctx context.Context, id int) error
 	Upsert(ctx context.Context, artists []Artist) error
+	InsertNew(ctx context.Context, artists []Artist) (int, error)
 	DeactivateByNames(ctx context.Context, names []string) (int, error)
 }

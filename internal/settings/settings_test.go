@@ -2,6 +2,7 @@ package settings
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -70,10 +71,36 @@ func TestKeyCheck(t *testing.T) {
 	require.Error(t, validateUserAgents("# only a comment\n"))
 }
 
+func TestOnChangeRunsAfterSet(t *testing.T) {
+	p := New(&countingRepo{values: map[string]string{}})
+	var seen int
+	p.OnChange(func() { seen = p.Int(context.Background(), DownloadConcurrency) })
+	require.NoError(t, p.Set(context.Background(), DownloadConcurrency.Name, "7"))
+	require.Equal(t, 7, seen, "the callback reads the new value")
+}
+
 func TestIntZero(t *testing.T) {
 	t.Setenv("YTDLP_RETRIES", "0")
 	t.Setenv("DOWNLOAD_RETENTION_HOURS", "0")
 	var p *Provider
 	require.Equal(t, 0, p.Int(context.Background(), YTDLPRetries), "zero is in the allowed range")
 	require.Equal(t, 24, p.Int(context.Background(), DownloadRetentionHours), "zero is below the allowed range")
+}
+
+type flakyRepo struct {
+	model.ConfigRepository
+	err error
+}
+
+func (r *flakyRepo) GetAll(context.Context) ([]model.Config, error) {
+	return []model.Config{{Key: "DOWNLOAD_CONCURRENCY", Value: "1"}}, r.err
+}
+
+func TestFailedReloadKeepsTheLastValues(t *testing.T) {
+	repo := &flakyRepo{}
+	p := New(repo)
+	require.Equal(t, 1, p.Int(context.Background(), DownloadConcurrency))
+	repo.err = errors.New("db down")
+	p.Invalidate()
+	require.Equal(t, 1, p.Int(context.Background(), DownloadConcurrency))
 }

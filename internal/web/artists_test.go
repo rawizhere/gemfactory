@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"gemfactory/internal/model"
+	"gemfactory/internal/service"
 )
 
 type stubArtists struct {
@@ -22,13 +23,12 @@ func (s *stubArtists) GetByID(_ context.Context, id int) (*model.Artist, error) 
 	return s.byID[id], nil
 }
 
-func (s *stubArtists) GetByName(_ context.Context, name string) (*model.Artist, error) {
+func (s *stubArtists) GetAll(context.Context) ([]model.Artist, error) {
+	var out []model.Artist
 	for _, a := range s.byID {
-		if strings.EqualFold(a.Name, name) {
-			return a, nil
-		}
+		out = append(out, *a)
 	}
-	return nil, nil
+	return out, nil
 }
 
 func (s *stubArtists) Update(_ context.Context, a *model.Artist) error {
@@ -49,11 +49,12 @@ func TestUpdateArtistRename(t *testing.T) {
 		1: {ArtistID: 1, Name: "ive"},
 		2: {ArtistID: 2, Name: "ITZY"},
 	}}
-	s := &Server{logger: slog.New(slog.DiscardHandler), Deps: Deps{Artists: repo}}
+	s := &Server{logger: slog.New(slog.DiscardHandler), Deps: Deps{ArtistSvc: service.NewArtistService(repo)}}
 
 	require.Equal(t, 409, renameArtist(s, "1", "itzy"), "name taken by another artist")
 	require.Equal(t, "ive", repo.byID[1].Name)
 
+	require.Equal(t, 404, renameArtist(s, "3", "LOONA"))
 	require.Equal(t, 200, renameArtist(s, "1", "IVE"), "case change of the same artist")
 	require.Equal(t, "IVE", repo.byID[1].Name)
 }

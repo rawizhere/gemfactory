@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"slices"
 	"sync"
 	"time"
 
@@ -23,11 +24,12 @@ type HTTPClient struct {
 	logger     *slog.Logger
 	nextAt     time.Time // earliest time the next request may start, guarded by mu
 	mu         sync.Mutex
-	userAgents []string
+	userAgents func(context.Context) []string
+	agents     []string
 	badUntil   map[string]time.Time
 }
 
-func NewHTTPClient(userAgents []string, logger *slog.Logger) *HTTPClient {
+func NewHTTPClient(userAgents func(context.Context) []string, logger *slog.Logger) *HTTPClient {
 	transport := &http.Transport{
 		MaxIdleConns:        50,
 		MaxIdleConnsPerHost: 10,
@@ -40,10 +42,6 @@ func NewHTTPClient(userAgents []string, logger *slog.Logger) *HTTPClient {
 		Timeout:   60 * time.Second,
 	}
 
-	if len(userAgents) == 0 {
-		userAgents = config.DefaultScraperUserAgents
-	}
-
 	return &HTTPClient{
 		client:     client,
 		logger:     logger,
@@ -52,29 +50,32 @@ func NewHTTPClient(userAgents []string, logger *slog.Logger) *HTTPClient {
 	}
 }
 
-// SetUserAgents replaces the user agent pool and resets failover state.
-func (c *HTTPClient) SetUserAgents(userAgents []string) {
+func (c *HTTPClient) pool(ctx context.Context) []string {
+	agents := c.userAgents(ctx)
+	if len(agents) == 0 {
+		agents = config.DefaultScraperUserAgents
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if len(userAgents) == 0 {
-		return
+	if !slices.Equal(agents, c.agents) {
+		c.agents = agents
+		c.badUntil = make(map[string]time.Time)
 	}
-	c.userAgents = userAgents
-	c.badUntil = make(map[string]time.Time)
+	return agents
 }
 
 // pickUA returns the first agent not cooling down, or the one closest to recovery.
-func (c *HTTPClient) pickUA() string {
+func (c *HTTPClient) pickUA(agents []string) string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	now := time.Now()
-	for _, ua := range c.userAgents {
+	for _, ua := range agents {
 		if c.badUntil[ua].Before(now) {
 			return ua
 		}
 	}
-	best := c.userAgents[0]
-	for _, ua := range c.userAgents[1:] {
+	best := agents[0]
+	for _, ua := range agents[1:] {
 		if c.badUntil[ua].Before(c.badUntil[best]) {
 			best = ua
 		}
@@ -112,17 +113,11 @@ func (c *HTTPClient) wait(ctx context.Context) error {
 // doRequest sends the request, failing over to the next user agent on 403.
 // A timeout is retried once: cold year windows generate slowly, the retry usually hits the warm cache.
 func (c *HTTPClient) doRequest(ctx context.Context, apiURL string) (*http.Response, error) {
-	c.mu.Lock()
-	attempts := len(c.userAgents)
-	c.mu.Unlock()
-	if attempts == 0 {
-		return nil, fmt.Errorf("user agent pool is empty")
-	}
-
-	resp, err := c.doRequestOnce(ctx, apiURL, attempts)
+	agents := c.pool(ctx)
+	resp, err := c.doRequestOnce(ctx, apiURL, agents)
 	if err != nil && timeoutErr(err) {
 		c.logger.Warn("REST request timed out, retrying once", slog.String("url", apiURL))
-		resp, err = c.doRequestOnce(ctx, apiURL, attempts)
+		resp, err = c.doRequestOnce(ctx, apiURL, agents)
 	}
 	return resp, err
 }
@@ -133,12 +128,12 @@ func timeoutErr(err error) bool {
 	return errors.As(err, &ne) && ne.Timeout() || errors.Is(err, context.DeadlineExceeded)
 }
 
-func (c *HTTPClient) doRequestOnce(ctx context.Context, apiURL string, attempts int) (*http.Response, error) {
-	for attempt := 0; attempt < attempts; attempt++ {
+func (c *HTTPClient) doRequestOnce(ctx context.Context, apiURL string, agents []string) (*http.Response, error) {
+	for attempt := 0; attempt < len(agents); attempt++ {
 		if err := c.wait(ctx); err != nil {
 			return nil, err
 		}
-		ua := c.pickUA()
+		ua := c.pickUA(agents)
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, apiURL, nil)
 		if err != nil {
 			return nil, fmt.Errorf("failed to create rest request: %w", err)
@@ -149,7 +144,7 @@ func (c *HTTPClient) doRequestOnce(ctx context.Context, apiURL string, attempts 
 		if err != nil {
 			return nil, fmt.Errorf("rest request failed: %w", err)
 		}
-		if resp.StatusCode == http.StatusForbidden && attempt < attempts-1 {
+		if resp.StatusCode == http.StatusForbidden && attempt < len(agents)-1 {
 			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 512))
 			_ = resp.Body.Close()
 			c.markBad(ua)

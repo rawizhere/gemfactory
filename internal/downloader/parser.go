@@ -1,16 +1,14 @@
 package downloader
 
 import (
-	"context"
 	"fmt"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
 	"golang.org/x/text/language"
-
-	"gemfactory/internal/settings"
 )
 
 // timecodePattern matches "SS(.ms)", "MM:SS(.ms)" and "HH:MM:SS(.ms)" tokens.
@@ -22,42 +20,97 @@ func IsValidLangTag(s string) bool {
 	return err == nil && !tag.IsRoot()
 }
 
-// TimeInterval is a raw start/end timecode pair as provided by the user.
-type TimeInterval struct {
-	Start string
-	End   string
-}
-
-// ParsedCommand is the result of parsing a clip-style Telegram command.
-type ParsedCommand struct {
+type ClipRequest struct {
 	URL       string
-	Intervals []TimeInterval
-	SubsLang  string // empty when not requested
-	Quality   string // e.g. "720p"
+	Start     string
+	End       string
+	SubsLang  string
+	SubsNoLLM bool
+	Quality   string
 	HQ        bool
-	NoLLM     bool // translate subs via YouTube auto-translate only
-	NoDesc    bool // send the result without a caption
 	GIF       bool
 	Shorts    bool
 	AudioOnly bool
+	NoDesc    bool
+
+	CaptionLang string
 }
 
-// ParseClipArgs parses telegram command arguments: URL, flags, optional language tag and timecode pairs.
-func ParseClipArgs(args []string) (*ParsedCommand, error) { return parseArgs(args, false) }
+func (r ClipRequest) Full() bool { return r.Start == "" && r.End == "" }
 
-// ParseAudioArgs is ParseClipArgs for /mp3, where no timecodes means the full track.
-func ParseAudioArgs(args []string) (*ParsedCommand, error) { return parseArgs(args, true) }
+// Bounds returns the interval in ms, 0-0 for the whole video.
+func (r ClipRequest) Bounds() (startMs, endMs float64, err error) {
+	if r.Full() {
+		return 0, 0, nil
+	}
+	if startMs, err = ParseTimecode(r.Start); err != nil {
+		return 0, 0, fmt.Errorf("invalid start: %w", err)
+	}
+	if endMs, err = ParseTimecode(r.End); err != nil {
+		return 0, 0, fmt.Errorf("invalid end: %w", err)
+	}
+	if endMs <= startMs {
+		return 0, 0, fmt.Errorf("end %s must be after start %s", r.End, r.Start)
+	}
+	return startMs, endMs, nil
+}
 
-func parseArgs(args []string, allowFull bool) (*ParsedCommand, error) {
-	p := &ParsedCommand{}
+type Mode int
+
+const (
+	ModeClip Mode = iota
+	ModeGIF
+	ModeSubs
+	ModeAudio
+)
+
+// ParseRequests parses command arguments (URL, flags, optional language tag, timecode pairs) into one request per interval.
+func ParseRequests(args []string, mode Mode) ([]ClipRequest, error) {
+	reqs, err := parseArgs(args, mode == ModeAudio)
+	for i := range reqs {
+		reqs[i].setMode(mode)
+	}
+	return reqs, err
+}
+
+func (r *ClipRequest) setMode(mode Mode) {
+	r.GIF = mode == ModeGIF
+	r.AudioOnly = mode == ModeAudio
+	switch {
+	case mode != ModeSubs:
+		r.SubsLang, r.SubsNoLLM = "", false
+	case r.SubsLang == "":
+		r.SubsLang = "en"
+	}
+}
+
+func (r *ClipRequest) setFlag(arg string) bool {
+	switch arg {
+	case "720p", "-720p", "720", "-720":
+		r.Quality = "720p"
+	case "hq":
+		r.HQ = true
+	case "nollm":
+		r.SubsNoLLM = true
+	case "nodesc":
+		r.NoDesc = true
+	case "meta":
+	default:
+		return false
+	}
+	return true
+}
+
+func parseArgs(args []string, allowFull bool) ([]ClipRequest, error) {
+	var req ClipRequest
 	var rest []string
 
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
 		switch {
 		case strings.HasPrefix(arg, "http://") || strings.HasPrefix(arg, "https://"):
-			if p.URL == "" {
-				p.URL = arg
+			if req.URL == "" {
+				req.URL = arg
 			}
 		case strings.Contains(arg, "http"):
 			// Other URL-like tokens (link previews, "--opt=http...") never reach yt-dlp.
@@ -65,61 +118,44 @@ func parseArgs(args []string, allowFull bool) (*ParsedCommand, error) {
 			if i+1 < len(args) {
 				next := strings.TrimSpace(args[i+1])
 				if next == "720" || next == "720p" || next == "1080" || next == "1080p" {
-					p.Quality = next
+					req.Quality = next
 					i++
 					continue
 				}
 			}
 			rest = append(rest, arg)
-		case arg == "720p" || arg == "-720p" || arg == "720" || arg == "-720":
-			p.Quality = "720p"
-		case arg == "hq":
-			p.HQ = true
-		case arg == "nollm":
-			p.NoLLM = true
-		case arg == "nodesc":
-			p.NoDesc = true
-		case arg == "meta":
-			// Accepted and ignored: old messages still carry this flag.
-		case p.SubsLang == "" && IsValidLangTag(arg):
-			p.SubsLang = arg
+		case req.setFlag(arg):
+		case req.SubsLang == "" && IsValidLangTag(arg):
+			req.SubsLang = arg
 		default:
 			rest = append(rest, arg)
 		}
 	}
 
-	if p.URL == "" {
+	if req.URL == "" {
 		return nil, fmt.Errorf("no video URL found")
 	}
 
 	matches := timecodePattern.FindAllString(strings.Join(rest, " "), -1)
 	// Shorts, posts and TikTok videos do not require timecodes (download whole video).
-	if whole := IsDirectDownloadURL(p.URL); len(matches) == 0 && (whole || allowFull) {
-		p.Shorts = whole
-		p.Intervals = []TimeInterval{{}}
-		return p, nil
+	if whole := IsDirectDownloadURL(req.URL); len(matches) == 0 && (whole || allowFull) {
+		req.Shorts = whole
+		return []ClipRequest{req}, nil
 	}
 
 	if len(matches) == 0 || len(matches)%2 != 0 {
 		return nil, fmt.Errorf("no time intervals found; provide start/end pairs, e.g. 0:26 0:32")
 	}
 
-	for i := 0; i < len(matches); i += 2 {
-		startMs, err := ParseTimecode(matches[i])
-		if err != nil {
-			return nil, fmt.Errorf("invalid timecode %q: %w", matches[i], err)
+	var reqs []ClipRequest
+	for pair := range slices.Chunk(matches, 2) {
+		req.Start, req.End = pair[0], pair[1]
+		if _, _, err := req.Bounds(); err != nil {
+			return nil, err
 		}
-		endMs, err := ParseTimecode(matches[i+1])
-		if err != nil {
-			return nil, fmt.Errorf("invalid timecode %q: %w", matches[i+1], err)
-		}
-		if endMs <= startMs {
-			return nil, fmt.Errorf("invalid interval %s-%s: end time must be after start time", matches[i], matches[i+1])
-		}
-		p.Intervals = append(p.Intervals, TimeInterval{Start: matches[i], End: matches[i+1]})
+		reqs = append(reqs, req)
 	}
-
-	return p, nil
+	return reqs, nil
 }
 
 func ParseTimecode(s string) (float64, error) {
@@ -232,8 +268,7 @@ func tweetID(raw string) string {
 	return ""
 }
 
-// CaptionLang returns "ru" or "en", the languages tweets are translated into, or "" for anything else.
-func CaptionLang(raw, lang string) string {
+func captionLang(raw, lang string) string {
 	lang = strings.ToLower(lang)
 	if tweetID(raw) == "" || lang != "ru" && lang != "en" {
 		return ""
@@ -258,14 +293,14 @@ func IsYouTubeURL(raw string) bool {
 // parenLinkPattern matches parenthesized fragments containing a link, e.g. "(https://youtu.be/x?t=12)".
 var parenLinkPattern = regexp.MustCompile(`\([^()]*https?://[^()]*\)`)
 
-// DetectImplicitClips parses a command-less message into one ParsedCommand per YouTube URL; nil for commands or URLs without a valid interval.
-func DetectImplicitClips(text string) []*ParsedCommand {
+// DetectImplicitClips parses a command-less message with YouTube URLs and intervals; nil for commands or URLs without a valid interval.
+func DetectImplicitClips(text string) []ClipRequest {
 	text = strings.TrimSpace(text)
 	if text == "" || strings.HasPrefix(text, "/") {
 		return nil
 	}
 	fields := strings.Fields(parenLinkPattern.ReplaceAllString(text, " "))
-	var cmds []*ParsedCommand
+	var reqs []ClipRequest
 	lang := ""
 	for i := 0; i < len(fields); {
 		if !IsYouTubeURL(fields[i]) {
@@ -276,38 +311,40 @@ func DetectImplicitClips(text string) []*ParsedCommand {
 		for j < len(fields) && !IsYouTubeURL(fields[j]) {
 			j++
 		}
-		p, err := ParseClipArgs(fields[i:j])
-		if err != nil || p.Shorts || len(p.Intervals) == 0 {
+		part, err := parseArgs(fields[i:j], false)
+		if err != nil || part[0].Shorts {
 			return nil
 		}
-		if p.SubsLang != "" {
-			lang = p.SubsLang
+		if part[0].SubsLang != "" {
+			lang = part[0].SubsLang
 		}
-		cmds = append(cmds, p)
+		reqs = append(reqs, part...)
 		i = j
 	}
-	if len(cmds) == 0 {
-		return nil
-	}
 	// A trailing lang tag applies to every job in the message.
-	for _, c := range cmds {
-		c.SubsLang = lang
+	mode := ModeClip
+	if lang != "" {
+		mode = ModeSubs
 	}
-	return cmds
+	for i := range reqs {
+		reqs[i].SubsLang = lang
+		reqs[i].setMode(mode)
+	}
+	return reqs
 }
 
-// ParseDirectFlags scans a bare-link message for command flags; lang is empty unless it is the only other word and follows the link.
-func ParseDirectFlags(text string) (hq, noDesc bool, lang string) {
-	// shortcut: repeats hq and nodesc from parseArgs; share the matching if direct links get another flag.
-	seenURL, words := false, 0
+// DirectRequest is the request for a bare link; its only flags are hq and nodesc, and a single other word after the link is the caption language.
+func DirectRequest(rawURL, text string) ClipRequest {
+	req := ClipRequest{URL: rawURL, Shorts: true}
+	lang, words, seenURL := "", 0, false
 	for _, arg := range strings.Fields(text) {
 		switch {
 		case strings.Contains(arg, "http"):
 			seenURL = true
 		case arg == "hq":
-			hq = true
+			req.HQ = true
 		case arg == "nodesc":
-			noDesc = true
+			req.NoDesc = true
 		default:
 			words++
 			if seenURL {
@@ -315,10 +352,10 @@ func ParseDirectFlags(text string) (hq, noDesc bool, lang string) {
 			}
 		}
 	}
-	if words != 1 {
-		lang = ""
+	if words == 1 && !req.NoDesc {
+		req.CaptionLang = captionLang(rawURL, lang)
 	}
-	return hq, noDesc, lang
+	return req
 }
 
 func ExtractFirstURL(text string) string {
@@ -328,15 +365,4 @@ func ExtractFirstURL(text string) string {
 		}
 	}
 	return ""
-}
-
-func (s *Service) authArgs(ctx context.Context, cookieFile string) []string {
-	var args []string
-	if cookieFile != "" {
-		args = append(args, "--cookies", cookieFile)
-	}
-	if proxy := s.cfg.Value(ctx, settings.YTDLPProxy); proxy != "" {
-		args = append(args, "--proxy", proxy)
-	}
-	return args
 }

@@ -4,6 +4,7 @@ package settings
 import (
 	"context"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -15,28 +16,29 @@ import (
 // falling back to environment variables and then to the key's default.
 // One Provider is shared by the app; writes through Set refresh the copy. A nil Provider reads env and defaults only.
 type Provider struct {
-	repo model.ConfigRepository
-	mu   sync.Mutex
-	vals map[string]string // key -> trimmed value; nil until loaded
+	repo  model.ConfigRepository
+	mu    sync.Mutex
+	vals  map[string]string
+	stale bool
+	subs  []func()
 }
 
 func New(repo model.ConfigRepository) *Provider {
 	return &Provider{repo: repo}
 }
 
-// load returns the cached values, reading the table on first use or after Invalidate.
-// A failed read is not cached, so the next call retries.
 func (p *Provider) load(ctx context.Context) map[string]string {
 	if p == nil || p.repo == nil {
 		return nil
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.vals == nil {
+	if p.vals == nil || p.stale {
 		rows, err := p.repo.GetAll(ctx)
 		if err != nil {
-			return nil
+			return p.vals
 		}
+		p.stale = false
 		p.vals = make(map[string]string, len(rows))
 		for _, c := range rows {
 			p.vals[c.Key] = strings.TrimSpace(c.Value)
@@ -45,13 +47,13 @@ func (p *Provider) load(ctx context.Context) map[string]string {
 	return p.vals
 }
 
-// Invalidate drops the cached table; the next read reloads it.
+// Invalidate makes the next read reload the table.
 func (p *Provider) Invalidate() {
 	if p == nil {
 		return
 	}
 	p.mu.Lock()
-	p.vals = nil
+	p.stale = true
 	p.mu.Unlock()
 }
 
@@ -59,7 +61,23 @@ func (p *Provider) Invalidate() {
 func (p *Provider) Set(ctx context.Context, name, value string) error {
 	err := p.repo.Set(ctx, name, value)
 	p.Invalidate()
+	p.mu.Lock()
+	subs := slices.Clone(p.subs)
+	p.mu.Unlock()
+	for _, f := range subs {
+		f()
+	}
 	return err
+}
+
+// OnChange registers f to run after every Set, for code that waits on a value instead of reading it when needed.
+func (p *Provider) OnChange(f func()) {
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.subs = append(p.subs, f)
 }
 
 // Resolve returns the effective value of k and its source: "db", "env" or "default".
@@ -81,7 +99,7 @@ func (p *Provider) Value(ctx context.Context, k Key) string {
 
 // Int returns the effective value of k as an integer; zero counts only where the key allows it, else the default applies.
 func (p *Provider) Int(ctx context.Context, k Key) int {
-	if v, err := strconv.Atoi(p.Value(ctx, k)); err == nil && (v > 0 || v == 0 && k.Validate != nil && k.Validate("0") == nil) {
+	if v, err := strconv.Atoi(p.Value(ctx, k)); err == nil && (v > 0 || v == 0 && k.Range != nil && k.Range.Min == 0) {
 		return v
 	}
 	v, _ := strconv.Atoi(k.Def)

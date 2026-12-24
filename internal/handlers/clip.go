@@ -4,6 +4,7 @@ import (
 	"context"
 	_ "embed"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"html"
 	"strings"
@@ -55,19 +56,19 @@ func NewClipHandlers(base *BaseHandler, downloads *downloader.Service, user *Use
 }
 
 func (h *ClipHandlers) Clip(ctx context.Context, message *telego.Message) {
-	h.handleClipCommand(ctx, message, false, false, false)
+	h.handleClipCommand(ctx, message, downloader.ModeClip)
 }
 
 func (h *ClipHandlers) Gif(ctx context.Context, message *telego.Message) {
-	h.handleClipCommand(ctx, message, true, false, false)
+	h.handleClipCommand(ctx, message, downloader.ModeGIF)
 }
 
 func (h *ClipHandlers) Subs(ctx context.Context, message *telego.Message) {
-	h.handleClipCommand(ctx, message, false, true, false)
+	h.handleClipCommand(ctx, message, downloader.ModeSubs)
 }
 
 func (h *ClipHandlers) MP3(ctx context.Context, message *telego.Message) {
-	h.handleClipCommand(ctx, message, false, false, true)
+	h.handleClipCommand(ctx, message, downloader.ModeAudio)
 }
 
 func (h *ClipHandlers) DirectLink(ctx context.Context, message *telego.Message, rawURL string) {
@@ -75,26 +76,13 @@ func (h *ClipHandlers) DirectLink(ctx context.Context, message *telego.Message, 
 		return
 	}
 	chatID := message.Chat.ID
-	hq, noDesc, lang := downloader.ParseDirectFlags(message.Text)
-	captionLang := downloader.CaptionLang(rawURL, lang)
-	if noDesc {
-		captionLang = ""
-	}
-	needsClipBuilder := captionLang == "" && h.boolSetting(ctx, settings.WidgetClipEnabled)
+	req := downloader.DirectRequest(rawURL, message.Text)
+	needsClipBuilder := req.CaptionLang == "" && h.boolSetting(ctx, settings.WidgetClipEnabled)
 	if needsClipBuilder && h.sendClipWidget(ctx, chatID, rawURL, message.MessageID) {
 		return
 	}
 	if downloader.IsDirectDownloadURL(rawURL) {
-		req := downloader.ClipRequest{
-			URL:    rawURL,
-			Shorts: true,
-			HQ:     hq,
-			NoDesc: noDesc,
-
-			CaptionLang: captionLang,
-		}
-		parsed := &downloader.ParsedCommand{URL: rawURL, Shorts: true, HQ: hq, NoDesc: noDesc}
-		h.submitClipJob(ctx, message.Chat.Type, chatID, parsed, req, message.MessageID)
+		h.submit(ctx, chatID, req, message.MessageID)
 		return
 	}
 
@@ -153,7 +141,7 @@ func (h *ClipHandlers) maxSeconds(ctx context.Context, hq bool) float64 {
 	return h.downloads.MaxSegmentDurationSeconds(ctx, hq)
 }
 
-func (h *ClipHandlers) handleClipCommand(ctx context.Context, message *telego.Message, gif, subs, audioOnly bool) {
+func (h *ClipHandlers) handleClipCommand(ctx context.Context, message *telego.Message, mode downloader.Mode) {
 	if message.Chat.Type != "private" {
 		return
 	}
@@ -165,19 +153,15 @@ func (h *ClipHandlers) handleClipCommand(ctx context.Context, message *telego.Me
 			return
 		}
 	}
-	parse := downloader.ParseClipArgs
-	if audioOnly {
-		parse = downloader.ParseAudioArgs
-	}
-	parsed, err := parse(args)
+	reqs, err := downloader.ParseRequests(args, mode)
 	if err != nil {
 		_ = h.TG.SendMessage(ctx, chatID, "Error: "+html.EscapeString(err.Error()))
 		return
 	}
-	if h.tooManyClips(ctx, chatID, len(parsed.Intervals)) {
+	if h.tooManyClips(ctx, chatID, len(reqs)) {
 		return
 	}
-	h.submitParsed(ctx, message, parsed, gif, subs, audioOnly)
+	h.submitAll(ctx, chatID, reqs, message.MessageID)
 }
 
 // tooManyClips tells the user when one message asks for more clips than CLIP_MAX_INTERVALS.
@@ -195,412 +179,306 @@ func (h *ClipHandlers) Implicit(ctx context.Context, message *telego.Message) {
 	if message.Chat.Type != "private" {
 		return
 	}
-	cmds := downloader.DetectImplicitClips(message.Text)
-	if cmds == nil {
+	reqs := downloader.DetectImplicitClips(message.Text)
+	if reqs == nil {
 		h.DirectLink(ctx, message, downloader.ExtractFirstURL(message.Text))
 		return
 	}
-	total := 0
-	for _, parsed := range cmds {
-		total += len(parsed.Intervals)
-	}
-	if h.tooManyClips(ctx, message.Chat.ID, total) {
+	if h.tooManyClips(ctx, message.Chat.ID, len(reqs)) {
 		return
 	}
-	for _, parsed := range cmds {
-		h.submitParsed(ctx, message, parsed, false, parsed.SubsLang != "", false)
+	h.submitAll(ctx, message.Chat.ID, reqs, message.MessageID)
+}
+
+func (h *ClipHandlers) submitAll(ctx context.Context, chatID int64, reqs []downloader.ClipRequest, replyTo int) {
+	for _, req := range reqs {
+		h.submit(ctx, chatID, req, replyTo)
 	}
 }
 
-// submitParsed submits every interval of a parsed command as a clip job.
-func (h *ClipHandlers) submitParsed(ctx context.Context, message *telego.Message, parsed *downloader.ParsedCommand, gif, subs, audioOnly bool) {
-	chatID := message.Chat.ID
-
-	parsed.GIF = gif
-	parsed.AudioOnly = audioOnly
-
-	for _, interval := range parsed.Intervals {
-		req := downloader.ClipRequest{
-			URL:       parsed.URL,
-			Start:     interval.Start,
-			End:       interval.End,
-			Quality:   parsed.Quality,
-			HQ:        parsed.HQ,
-			GIF:       parsed.GIF,
-			Shorts:    parsed.Shorts,
-			AudioOnly: parsed.AudioOnly,
-			NoDesc:    parsed.NoDesc,
-			SubsLang:  "",
-		}
-		if subs && parsed.SubsLang != "" {
-			req.SubsLang = parsed.SubsLang
-		} else if subs {
-			req.SubsLang = "en"
-		}
-		req.SubsNoLLM = subs && parsed.NoLLM
-
-		h.submitClipJob(ctx, message.Chat.Type, chatID, parsed, req, message.MessageID)
+func (h *ClipHandlers) submit(ctx context.Context, chatID int64, req downloader.ClipRequest, replyTo int) {
+	card := h.newCard(ctx, chatID, req, replyTo)
+	if err := h.downloads.Submit(ctx, req, card); err != nil {
+		card.Fail("Error: " + err.Error())
 	}
 }
 
-func (h *ClipHandlers) submitClipJob(ctx context.Context, chatType string, chatID int64, parsed *downloader.ParsedCommand, req downloader.ClipRequest, replyToMsgID int) {
-	statusID, isWidget := h.sendStatus(ctx, chatType, chatID, req, replyToMsgID)
-	cbs := h.newCallbacks(chatID, statusID, isWidget, parsed, req, replyToMsgID)
-	if _, err := h.downloads.SubmitWithCallbacks(ctx, req, cbs); err != nil && statusID > 0 {
-		h.showStatusError(chatID, statusID, isWidget, "Error: "+err.Error())
-	}
+type clipCard struct {
+	h        *ClipHandlers
+	chatID   int64
+	replyTo  int
+	statusID int
+	isWidget bool
+
+	mu         sync.Mutex
+	view       cardView
+	lastRender string
 }
 
-func (h *ClipHandlers) showStatusError(chatID int64, statusID int, isWidget bool, msg string) {
-	if statusID < 0 {
-		return
-	}
-	if isWidget {
-		_ = h.TG.EditMessageWidgetData(context.Background(), &telego.EditMessageWidgetDataParams{
-			ChatID:    telegoutil.ID(chatID),
-			MessageID: statusID,
-			ChatData:  encodeProgressData("Error", 0, msg),
-		})
-		return
-	}
-	_ = h.TG.EditMessageText(context.Background(), chatID, statusID, html.EscapeString(msg))
+type cardView struct {
+	req   downloader.ClipRequest
+	state downloader.JobState
+	done  bool
 }
 
-func (h *ClipHandlers) sendStatus(ctx context.Context, chatType string, chatID int64, req downloader.ClipRequest, replyToMsgID int) (int, bool) {
-	if chatType == telego.ChatTypePrivate && h.boolSetting(ctx, settings.WidgetProgressEnabled) {
+func (h *ClipHandlers) newCard(ctx context.Context, chatID int64, req downloader.ClipRequest, replyTo int) *clipCard {
+	c := &clipCard{h: h, chatID: chatID, replyTo: replyTo, statusID: -1, view: cardView{req: req}}
+	if h.boolSetting(ctx, settings.WidgetProgressEnabled) {
+		c.lastRender = progressChatData(c.view)
 		params := &telego.SendWidgetParams{
 			ChatID:   telegoutil.ID(chatID),
 			HTML:     progressWidgetHTML,
-			ChatData: progressChatData(initialTaskState(req)),
+			ChatData: c.lastRender,
 		}
-		if replyToMsgID > 0 {
-			params.ReplyParameters = &telego.ReplyParameters{
-				MessageID:                replyToMsgID,
-				AllowSendingWithoutReply: true,
-			}
+		if replyTo > 0 {
+			params.ReplyParameters = &telego.ReplyParameters{MessageID: replyTo, AllowSendingWithoutReply: true}
 		}
-		if msg, err := h.TG.SendWidget(ctx, params); err == nil && msg != nil {
-			return msg.MessageID, true
-		} else if err != nil {
+		msg, err := h.TG.SendWidget(ctx, params)
+		if err == nil && msg != nil {
+			c.statusID, c.isWidget = msg.MessageID, true
+			return c
+		}
+		if err != nil {
 			h.Logger.Warn("failed to send progress widget, falling back to text", slog.Any("error", err))
 		}
 	}
 
-	msg, err := h.TG.SendMessageRaw(ctx, chatID, initialStatusCard(req), replyToMsgID)
+	c.lastRender = renderStatusCard(c.view)
+	msg, err := h.TG.SendMessageRaw(ctx, chatID, c.lastRender, replyTo)
 	if err != nil {
 		h.Logger.Warn("failed to send status message", slog.Any("error", err))
-		return -1, false
+		return c
 	}
-	return msg.MessageID, false
+	c.statusID = msg.MessageID
+	return c
 }
 
-type clipTaskState struct {
-	title         string
-	interval      string
-	mode          string
-	subsLang      string
-	audioOnly     bool
-	gif           bool
-	stage         string
-	percent       int
-	statusLine    string
-	translating   string
-	translatedVia string
-
-	translationFailed bool
-
-	hashtags   []string
-	url        string
-	done       bool
-	lastRender string
+func (c *clipCard) Update(state downloader.JobState) {
+	c.change(func(v *cardView) { v.state = state })
 }
 
-func initialTaskState(req downloader.ClipRequest) clipTaskState {
-	return clipTaskState{
-		interval:   formatInterval(req),
-		mode:       formatMode(req),
-		url:        req.URL,
-		subsLang:   req.SubsLang,
-		audioOnly:  req.AudioOnly,
-		gif:        req.GIF,
-		statusLine: "Initializing...",
+func (c *clipCard) change(f func(v *cardView)) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	f(&c.view)
+	if c.statusID < 0 {
+		return
+	}
+	render := renderStatusCard
+	if c.isWidget {
+		render = progressChatData
+	}
+	next := render(c.view)
+	if next == c.lastRender {
+		return
+	}
+	c.lastRender = next
+	if err := c.edit(next); err != nil {
+		c.h.Logger.Warn("failed to update status message", slog.Any("error", err))
 	}
 }
 
-func (h *ClipHandlers) newCallbacks(chatID int64, statusID int, isWidget bool, parsed *downloader.ParsedCommand, req downloader.ClipRequest, replyToMsgID int) *downloader.ClipCallbacks {
-	state := initialTaskState(req)
-	if isWidget {
-		state.lastRender = progressChatData(state)
-	} else {
-		state.lastRender = initialStatusCard(req)
-	}
-	// Callbacks fire from the job worker and, on resubmit, from the submitting goroutine; mu guards state.
-	var mu sync.Mutex
+const statusTimeout = 30 * time.Second
 
-	// edit re-renders the status card or widget data; callers hold mu.
-	edit := func() {
-		if statusID < 0 {
-			return
-		}
-		var next string
-		if isWidget {
-			next = progressChatData(state)
-		} else {
-			next = renderStatusCard(state)
-		}
-		if next == state.lastRender {
-			return
-		}
-		state.lastRender = next
-		if isWidget {
-			if err := h.TG.EditMessageWidgetData(context.Background(), &telego.EditMessageWidgetDataParams{
-				ChatID:    telegoutil.ID(chatID),
-				MessageID: statusID,
-				ChatData:  next,
-			}); err != nil {
-				h.Logger.Warn("failed to update progress widget", slog.Any("error", err))
-			}
-			return
-		}
-		if err := h.TG.EditMessageText(context.Background(), chatID, statusID, next); err != nil {
-			h.Logger.Warn("failed to update status card", slog.Any("error", err))
-		}
-	}
-
-	// update applies f to the state under the lock, then re-renders the card.
-	update := func(f func()) {
-		mu.Lock()
-		defer mu.Unlock()
-		f()
-		edit()
-	}
-
-	// deliver uploads the result, then drops or finalizes the status card.
-	deliver := func(send func(ctx context.Context, onUpload telegram.UploadProgressCallback) error) {
-		update(func() {
-			state.stage = downloader.StageUpload
-			state.percent = 0
-			state.statusLine = "<b>Upload:</b> Uploading to Telegram..."
+func (c *clipCard) edit(content string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), statusTimeout)
+	defer cancel()
+	if c.isWidget {
+		return c.h.TG.EditMessageWidgetData(ctx, &telego.EditMessageWidgetDataParams{
+			ChatID:    telegoutil.ID(c.chatID),
+			MessageID: c.statusID,
+			ChatData:  content,
 		})
-
-		bgCtx := context.Background()
-		onUploadProgress := func(pct int, speed, sizeStr string) {
-			update(func() {
-				state.stage = downloader.StageUpload
-				state.percent = pct
-				state.statusLine = "<b>Upload:</b> " + sizeStr
-				if speed != "" {
-					state.statusLine += " (" + speed + ")"
-				}
-			})
-		}
-
-		sendCtx, cancel := context.WithTimeout(bgCtx, uploadTimeout)
-		defer cancel()
-		if sendErr := send(sendCtx, onUploadProgress); sendErr != nil {
-			h.Logger.Error("failed to send resulting media", slog.Any("error", sendErr))
-			_ = h.TG.SendMessage(bgCtx, chatID, "Failed to send file: "+html.EscapeString(sendErr.Error()))
-		}
-		mu.Lock()
-		defer mu.Unlock()
-		if state.translationFailed {
-			_, _ = h.TG.SendMessageRaw(bgCtx, chatID, "Couldn't translate the caption, so it stays in the original language. Send the link again to retry.", replyToMsgID)
-		}
-		if statusID > 0 {
-			if (req.Shorts && req.Start == "" && req.End == "") || h.shouldDeleteStatus(bgCtx) {
-				_ = h.TG.DeleteMessage(bgCtx, chatID, statusID)
-			} else {
-				state.done = true
-				state.percent = 100
-				state.statusLine = ""
-				edit()
-			}
-		}
 	}
-
-	return &downloader.ClipCallbacks{
-		OnHashtags:          func(tags []string) { update(func() { state.hashtags = tags }) },
-		OnTranslation:       func(providerModel string) { update(func() { state.translatedVia = providerModel }) },
-		OnTranslationFailed: func() { update(func() { state.translationFailed = true }) },
-
-		OnTranslateAttempt: func(providerModel string) {
-			update(func() {
-				state.stage = downloader.StageTranslate
-				target := state.translating
-				if target == "" {
-					target = state.subsLang
-				}
-				state.statusLine = fmt.Sprintf("<b>Translating:</b> %s → %s...", target, providerModel)
-			})
-		},
-
-		OnStage: func(stage, detail string) {
-			update(func() {
-				state.stage = stage
-				if stage != downloader.StageQueued && stage != downloader.StageMetadata {
-					state.percent = 0
-				}
-				switch stage {
-				case downloader.StageQueued:
-					state.statusLine = "Waiting for a free slot..."
-				case downloader.StageMetadata:
-					if detail != "" {
-						state.title = detail
-					}
-					state.statusLine = "Extracting metadata..."
-				case downloader.StageSubtitles:
-					state.statusLine = fmt.Sprintf("Extracting subtitles (%s)...", detail)
-				case downloader.StageTranslate:
-					state.translating = detail
-					state.statusLine = fmt.Sprintf("<b>Translating:</b> %s...", detail)
-				case downloader.StageDownload:
-					state.statusLine = "<b>Download:</b> Downloading video..."
-					if state.audioOnly {
-						state.statusLine = "<b>Download:</b> Downloading audio..."
-					}
-				case downloader.StageReencode:
-					state.statusLine = reencodeLine(state, "")
-				case downloader.StageUpload:
-					state.statusLine = "<b>Upload:</b> Uploading to Telegram..."
-				default:
-					// Unknown stages keep the previous status line (and percent).
-				}
-			})
-		},
-		OnProgress: func(p downloader.ProgressUpdate) {
-			update(func() {
-				state.stage = p.Stage
-				state.percent = p.Percent
-				switch p.Stage {
-				case downloader.StageDownload:
-					state.statusLine = downloadLine(p)
-				case downloader.StageReencode:
-					state.statusLine = reencodeLine(state, p.Speed)
-				}
-			})
-		},
-		OnDone: func(path, caption string) {
-			if req.NoDesc {
-				caption = ""
-			}
-			deliver(func(ctx context.Context, onUpload telegram.UploadProgressCallback) error {
-				if req.AudioOnly {
-					return h.TG.SendAudioFile(ctx, chatID, path, caption, onUpload, replyToMsgID)
-				}
-				return h.TG.SendVideoFile(ctx, chatID, path, caption, onUpload, replyToMsgID)
-			})
-		},
-		OnPostDone: func(media []downloader.PostMedia, caption string) {
-			if req.NoDesc {
-				caption = ""
-			}
-			deliver(func(ctx context.Context, _ telegram.UploadProgressCallback) error {
-				items := make([]telegram.AlbumItem, len(media))
-				for i, m := range media {
-					items[i] = telegram.AlbumItem{Path: m.Path, Video: m.Video}
-				}
-				return h.TG.SendAlbum(ctx, chatID, items, caption, replyToMsgID)
-			})
-		},
-		OnError: func(errMsg string) { h.showStatusError(chatID, statusID, isWidget, errMsg) },
-	}
+	return c.h.TG.EditMessageText(ctx, c.chatID, c.statusID, content)
 }
 
-func downloadLine(p downloader.ProgressUpdate) string {
-	switch {
-	case p.Size != "" && p.Speed != "" && p.ETA != "":
-		return fmt.Sprintf("<b>Download:</b> %s (%s • ETA %s)", p.Size, p.Speed, p.ETA)
-	case p.Size != "" && p.Speed != "":
-		return fmt.Sprintf("<b>Download:</b> %s (%s)", p.Size, p.Speed)
-	case p.Size != "":
-		return "<b>Download:</b> " + p.Size
-	case p.Speed != "":
-		return fmt.Sprintf("<b>Download:</b> %d%% (%s)", p.Percent, p.Speed)
+func (c *clipCard) Fail(message string) {
+	if c.statusID < 0 {
+		return
 	}
-	return fmt.Sprintf("<b>Download:</b> %d%%", p.Percent)
+	content := html.EscapeString(message)
+	if c.isWidget {
+		content = encodeProgressData("Error", 0, message)
+	}
+	_ = c.edit(content)
 }
 
-// reencodeLine describes the re-encode step; speed is empty before progress arrives.
-func reencodeLine(s clipTaskState, speed string) string {
-	withSpeed := func(label string) string {
-		if speed == "" {
-			return label + "..."
+func (c *clipCard) Done(res downloader.Result) {
+	ctx := context.Background()
+	if err := c.send(ctx, res); err != nil {
+		c.h.Logger.Error("failed to send resulting media", slog.Any("error", err))
+		_ = c.h.TG.SendMessage(ctx, c.chatID, "Failed to send file: "+html.EscapeString(err.Error()))
+	}
+	if res.TranslationFailed {
+		_, _ = c.h.TG.SendMessageRaw(ctx, c.chatID, "Couldn't translate the caption, so it stays in the original language. Send the link again to retry.", c.replyTo)
+	}
+	req := c.view.req
+	if c.statusID > 0 && (req.Shorts && req.Full() || c.h.boolSetting(ctx, settings.ClipDeleteStatus)) {
+		_ = c.h.TG.DeleteMessage(ctx, c.chatID, c.statusID)
+		return
+	}
+	c.change(func(v *cardView) { v.done = true })
+}
+
+func (c *clipCard) send(ctx context.Context, res downloader.Result) error {
+	ctx, cancel := context.WithTimeout(ctx, uploadTimeout)
+	defer cancel()
+	req, caption := c.view.req, res.Caption
+	if req.NoDesc {
+		caption = ""
+	}
+	if res.Post {
+		items := make([]telegram.AlbumItem, len(res.Media))
+		for i, m := range res.Media {
+			items[i] = telegram.AlbumItem{Path: m.Path, Video: m.Video}
 		}
-		return label + " (" + speed + ")"
+		return c.h.TG.SendAlbum(ctx, c.chatID, items, caption, c.replyTo)
+	}
+	onUpload := func(pct int, speed, size string) {
+		c.change(func(v *cardView) {
+			v.state.Stage = downloader.StageUpload
+			v.state.Progress = downloader.ProgressUpdate{Percent: pct, Speed: speed, Size: size}
+		})
+	}
+	if req.AudioOnly {
+		return c.h.TG.SendAudioFile(ctx, c.chatID, res.Media[0].Path, caption, onUpload, c.replyTo)
+	}
+	return c.h.TG.SendVideoFile(ctx, c.chatID, res.Media[0].Path, caption, onUpload, c.replyTo)
+}
+
+type stageText struct {
+	heading string
+	label   string
+	text    string
+}
+
+func describeStage(v cardView) stageText {
+	detail, started := v.state.Detail, v.state.Progress != (downloader.ProgressUpdate{})
+	switch v.state.Stage {
+	case downloader.StageQueued:
+		return stageText{"", "Queued", "Waiting for a free slot..."}
+	case downloader.StageMetadata:
+		return stageText{"", "Metadata", "Extracting metadata..."}
+	case downloader.StageSubtitles:
+		return stageText{"", "Subtitles", "Extracting subtitles (" + detail + ")..."}
+	case downloader.StageTranslate:
+		return stageText{"Translating", "Translating", detail + "..."}
+	case downloader.StageDownload:
+		text := "Downloading video..."
+		if started {
+			text = transferText(v.state.Progress)
+		} else if v.req.AudioOnly {
+			text = "Downloading audio..."
+		}
+		return stageText{"Download", "Downloading", text}
+	case downloader.StageReencode:
+		if v.req.AudioOnly {
+			return stageText{"Converting", "Converting", reencodeText(v.req, v.state.Progress.Speed)}
+		}
+		return stageText{"Re-encoding", "Re-encoding", reencodeText(v.req, v.state.Progress.Speed)}
+	case downloader.StageUpload:
+		text := "Uploading to Telegram..."
+		if started {
+			text = transferText(v.state.Progress)
+		}
+		return stageText{"Upload", "Uploading", text}
+	}
+	return stageText{"", "Preparing", "Processing " + v.req.URL + "..."}
+}
+
+func statusLine(v cardView) string {
+	st := describeStage(v)
+	if st.heading == "" {
+		return html.EscapeString(st.text)
+	}
+	return "<b>" + st.heading + ":</b> " + html.EscapeString(st.text)
+}
+
+func transferText(p downloader.ProgressUpdate) string {
+	text := p.Size
+	if text == "" {
+		text = fmt.Sprintf("%d%%", p.Percent)
 	}
 	switch {
-	case s.subsLang != "":
-		if speed == "" {
-			return fmt.Sprintf("<b>Re-encoding:</b> Burning subtitles (%s)...", s.subsLang)
-		}
-		return fmt.Sprintf("<b>Re-encoding:</b> Burning subtitles (%s • %s)", s.subsLang, speed)
-	case s.audioOnly:
-		if speed == "" {
-			return "<b>Converting:</b> Extracting MP3 (192 kbps)..."
-		}
-		return fmt.Sprintf("<b>Converting:</b> Extracting MP3 (%s)", speed)
-	case s.gif:
-		return "<b>Re-encoding:</b> " + withSpeed("Generating GIF")
+	case p.Speed == "":
+		return text
+	case p.Size != "" && p.ETA != "":
+		return fmt.Sprintf("%s (%s • ETA %s)", text, p.Speed, p.ETA)
 	}
-	return "<b>Re-encoding:</b> " + withSpeed("Processing video")
+	return fmt.Sprintf("%s (%s)", text, p.Speed)
 }
 
-func initialStatusCard(req downloader.ClipRequest) string {
-	state := clipTaskState{
-		interval:   formatInterval(req),
-		mode:       formatMode(req),
-		url:        req.URL,
-		statusLine: "Processing " + html.EscapeString(req.URL) + "...",
+func reencodeText(req downloader.ClipRequest, speed string) string {
+	text := "Processing video"
+	switch {
+	case req.SubsLang != "" && speed != "":
+		return fmt.Sprintf("Burning subtitles (%s • %s)", req.SubsLang, speed)
+	case req.SubsLang != "":
+		return fmt.Sprintf("Burning subtitles (%s)...", req.SubsLang)
+	case req.AudioOnly && speed == "":
+		return "Extracting MP3 (192 kbps)..."
+	case req.AudioOnly:
+		text = "Extracting MP3"
+	case req.GIF:
+		text = "Generating GIF"
 	}
-	return renderStatusCard(state)
+	if speed == "" {
+		return text + "..."
+	}
+	return text + " (" + speed + ")"
 }
 
-func renderStatusCard(state clipTaskState) string {
+func renderStatusCard(v cardView) string {
 	var sb strings.Builder
 
 	verb := "Working"
-	if state.done {
+	if v.done {
 		verb = "Done"
 	}
-	if state.url != "" {
-		sb.WriteString(verb + " " + html.EscapeString(state.url) + "\n")
+	if v.req.URL != "" {
+		sb.WriteString(verb + " " + html.EscapeString(v.req.URL) + "\n")
 	}
 
-	if state.title != "" {
-		sb.WriteString("\n" + html.EscapeString(state.title) + "\n")
+	if v.state.Title != "" {
+		sb.WriteString("\n" + html.EscapeString(v.state.Title) + "\n")
 	}
 
-	if len(state.hashtags) > 0 {
-		if state.title == "" {
+	if len(v.state.Hashtags) > 0 {
+		if v.state.Title == "" {
 			sb.WriteString("\n")
 		}
-		sb.WriteString("<pre>" + html.EscapeString(strings.Join(state.hashtags, " ")) + "</pre>\n")
+		sb.WriteString("<pre>" + html.EscapeString(strings.Join(v.state.Hashtags, " ")) + "</pre>\n")
 	}
 
 	var metaParts []string
-	if state.interval != "" {
-		metaParts = append(metaParts, "<code>"+html.EscapeString(state.interval)+"</code>")
+	if interval := formatInterval(v.req); interval != "" {
+		metaParts = append(metaParts, "<code>"+html.EscapeString(interval)+"</code>")
 	}
-	if state.mode != "" {
-		metaParts = append(metaParts, html.EscapeString(state.mode))
+	if mode := formatMode(v.req); mode != "" {
+		metaParts = append(metaParts, html.EscapeString(mode))
 	}
 	if len(metaParts) > 0 {
-		if state.title == "" && len(state.hashtags) == 0 {
+		if v.state.Title == "" && len(v.state.Hashtags) == 0 {
 			sb.WriteString("\n")
 		}
 		sb.WriteString(strings.Join(metaParts, " • ") + "\n")
 	}
-	if state.translatedVia != "" {
-		sb.WriteString("Translate: <b>" + html.EscapeString(state.translatedVia) + "</b>\n")
+	if v.state.Translator != "" {
+		sb.WriteString("Translate: <b>" + html.EscapeString(v.state.Translator) + "</b>\n")
 	}
 
-	if (state.stage == downloader.StageDownload || state.stage == downloader.StageReencode || state.stage == downloader.StageUpload || state.done) ||
-		(state.percent > 0 && state.percent <= 100) {
-		fmt.Fprintf(&sb, "\n<code>%s</code> %d%%\n", progressBar(state.percent, 16), state.percent)
+	percent := v.state.Progress.Percent
+	if v.done {
+		percent = 100
+	}
+	switch stage := v.state.Stage; {
+	case v.done, percent > 0, stage == downloader.StageDownload, stage == downloader.StageReencode, stage == downloader.StageUpload:
+		fmt.Fprintf(&sb, "\n<code>%s</code> %d%%\n", progressBar(percent, 16), percent)
 	}
 
-	if state.statusLine != "" && !state.done {
-		sb.WriteString(state.statusLine + "\n")
+	if !v.done {
+		sb.WriteString(statusLine(v) + "\n")
 	}
 	return strings.TrimRight(sb.String(), "\n")
 }
@@ -654,10 +532,6 @@ func formatInterval(req downloader.ClipRequest) string {
 		return fmt.Sprintf("%s – %s", req.Start, req.End)
 	}
 	return ""
-}
-
-func (h *ClipHandlers) shouldDeleteStatus(ctx context.Context) bool {
-	return h.boolSetting(ctx, settings.ClipDeleteStatus)
 }
 
 func (h *ClipHandlers) boolSetting(ctx context.Context, key settings.Key) bool {
@@ -735,14 +609,15 @@ func (h *ClipHandlers) HandleWidgetQuery(ctx context.Context, q *telego.WidgetQu
 		return
 	}
 
-	spec, err := parseClipWidgetData(q.Data)
+	req, err := parseClipWidgetData(q.Data)
 	if err != nil {
 		answer(err.Error())
 		return
 	}
 
-	shorts := downloader.IsDirectDownloadURL(pending.url)
-	if !shorts && spec.start == "" && !spec.audioOnly {
+	req.URL = pending.url
+	req.Shorts = downloader.IsDirectDownloadURL(pending.url)
+	if req.Full() && !req.Shorts && !req.AudioOnly {
 		answer("Enter start and end times")
 		return
 	}
@@ -759,144 +634,75 @@ func (h *ClipHandlers) HandleWidgetQuery(ctx context.Context, q *telego.WidgetQu
 		ChatData:  encodeClipWidgetData(pending.url, true),
 	})
 
-	subs := spec.subsLang != "" && !spec.audioOnly
-	parsed := &downloader.ParsedCommand{
-		URL:       pending.url,
-		Intervals: spec.intervals,
-		SubsLang:  spec.subsLang,
-		HQ:        spec.hq,
-		GIF:       spec.gif,
-		Shorts:    shorts,
-		AudioOnly: spec.audioOnly,
-	}
-	msg := &telego.Message{
-		MessageID: pending.replyToMsgID,
-		Chat:      *q.Chat,
-	}
-	h.submitParsed(ctx, msg, parsed, spec.gif, subs, spec.audioOnly)
+	h.submit(ctx, q.Chat.ID, req, pending.replyToMsgID)
 }
 
-type clipWidgetSpec struct {
-	gif       bool
-	audioOnly bool
-	hq        bool
-	subsLang  string
-	start     string
-	end       string
-	intervals []downloader.TimeInterval
-}
+var errNeedTimes = errors.New("enter start and end times")
 
-func parseClipWidgetData(data string) (clipWidgetSpec, error) {
+func parseClipWidgetData(data string) (downloader.ClipRequest, error) {
 	if len(data) == 0 || len(data) > maxWidgetQueryBytes {
-		return clipWidgetSpec{}, fmt.Errorf("invalid payload length")
+		return downloader.ClipRequest{}, errors.New("invalid payload length")
 	}
 	parts := strings.Split(data, "|")
 	if len(parts) != 5 {
-		return clipWidgetSpec{}, fmt.Errorf("invalid payload format")
+		return downloader.ClipRequest{}, errors.New("invalid payload format")
 	}
 
-	var spec clipWidgetSpec
+	var req downloader.ClipRequest
 	switch parts[0] {
 	case "c":
 	case "g":
-		spec.gif = true
+		req.GIF = true
 	case "a":
-		spec.audioOnly = true
+		req.AudioOnly = true
 	default:
-		return clipWidgetSpec{}, fmt.Errorf("invalid mode")
+		return downloader.ClipRequest{}, errors.New("invalid mode")
 	}
 
 	switch parts[1] {
 	case "0":
 	case "1":
-		spec.hq = true
+		req.HQ = true
 	default:
-		return clipWidgetSpec{}, fmt.Errorf("invalid hq flag")
+		return downloader.ClipRequest{}, errors.New("invalid hq flag")
 	}
 
-	subs := strings.TrimSpace(parts[2])
-	if subs != "" && subs != "none" {
+	if subs := strings.TrimSpace(parts[2]); subs != "" && subs != "none" {
 		if !downloader.IsValidLangTag(subs) {
-			return clipWidgetSpec{}, fmt.Errorf("invalid subtitle language")
+			return downloader.ClipRequest{}, errors.New("invalid subtitle language")
 		}
-		spec.subsLang = subs
+		if !req.AudioOnly {
+			req.SubsLang = subs
+		}
 	}
 
-	start := strings.TrimSpace(parts[3])
-	end := strings.TrimSpace(parts[4])
-	switch {
-	case start == "" && end == "":
-		spec.intervals = []downloader.TimeInterval{{Start: "", End: ""}}
-	case start == "" || end == "":
-		return clipWidgetSpec{}, fmt.Errorf("provide both start and end")
-	default:
-		startMs, err := downloader.ParseTimecode(start)
-		if err != nil {
-			return clipWidgetSpec{}, fmt.Errorf("invalid start time")
-		}
-		endMs, err := downloader.ParseTimecode(end)
-		if err != nil {
-			return clipWidgetSpec{}, fmt.Errorf("invalid end time")
-		}
-		if endMs <= startMs {
-			return clipWidgetSpec{}, fmt.Errorf("end must be after start")
-		}
-		spec.start = start
-		spec.end = end
-		spec.intervals = []downloader.TimeInterval{{Start: start, End: end}}
+	req.Start, req.End = strings.TrimSpace(parts[3]), strings.TrimSpace(parts[4])
+	if !req.Full() && (req.Start == "" || req.End == "") {
+		return downloader.ClipRequest{}, errNeedTimes
 	}
-
-	return spec, nil
+	if _, _, err := req.Bounds(); err != nil {
+		return downloader.ClipRequest{}, err
+	}
+	return req, nil
 }
 
-func progressChatData(state clipTaskState) string {
-	if state.done {
-		detail := state.title
+func progressChatData(v cardView) string {
+	if v.done {
+		detail := v.state.Title
 		if detail == "" {
-			detail = state.interval
+			detail = formatInterval(v.req)
 		}
 		return encodeProgressData("Done", 100, detail)
 	}
 
-	stage := "Preparing"
-	switch state.stage {
-	case downloader.StageQueued:
-		stage = "Queued"
-	case downloader.StageMetadata:
-		stage = "Metadata"
-	case downloader.StageSubtitles:
-		stage = "Subtitles"
-	case downloader.StageTranslate:
-		stage = "Translating"
-	case downloader.StageDownload:
-		stage = "Downloading"
-	case downloader.StageReencode:
-		stage = "Re-encoding"
-		if state.audioOnly {
-			stage = "Converting"
-		}
-	case downloader.StageUpload:
-		stage = "Uploading"
+	st := describeStage(v)
+	switch {
+	case v.state.Stage == "":
+		st.text = "Initializing..."
+	case v.state.Stage == downloader.StageMetadata && v.state.Title != "":
+		st.text = v.state.Title
 	}
-
-	detail := plainWidgetDetail(state)
-	return encodeProgressData(stage, state.percent, detail)
-}
-
-var widgetHTMLStripper = strings.NewReplacer("<b>", "", "</b>", "", "<code>", "", "</code>", "")
-
-func plainWidgetDetail(state clipTaskState) string {
-	if state.stage == downloader.StageMetadata && state.title != "" {
-		return state.title
-	}
-	s := widgetHTMLStripper.Replace(state.statusLine)
-	for _, prefix := range []string{"Download: ", "Upload: ", "Re-encoding: ", "Converting: ", "Translating: "} {
-		s = strings.TrimPrefix(s, prefix)
-	}
-	if s == "" {
-		return state.mode
-	}
-	return s
+	return encodeProgressData(st.label, v.state.Progress.Percent, st.text)
 }
 
 func encodeProgressData(stage string, percent int, detail string) string {

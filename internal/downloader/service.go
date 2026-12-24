@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 
@@ -16,66 +15,8 @@ import (
 	"gemfactory/internal/format"
 	"gemfactory/internal/model"
 	"gemfactory/internal/settings"
+	"gemfactory/internal/translate"
 )
-
-// ClipRequest describes a single clip job.
-type ClipRequest struct {
-	URL       string
-	Start     string
-	End       string
-	SubsLang  string // empty = no subs
-	SubsNoLLM bool   // translate via YouTube auto-translate only
-	Quality   string // e.g. "720p", "720", "1080p"
-	HQ        bool   // up to 2K
-	GIF       bool   // drop audio track
-	Shorts    bool   // download whole short, best quality
-	AudioOnly bool   // extract mp3
-	NoDesc    bool   // send the result without a caption
-
-	CaptionLang string // empty = original caption
-}
-
-// JobStatus is the lifecycle state of a download job.
-type JobStatus string
-
-const (
-	StatusPending     JobStatus = "pending"
-	StatusDownloading JobStatus = "downloading"
-	StatusProcessing  JobStatus = "processing"
-	StatusDone        JobStatus = "done"
-	StatusError       JobStatus = "error"
-)
-
-// Active reports whether a job in this state is still being worked on.
-func (s JobStatus) Active() bool {
-	return s == StatusPending || s == StatusDownloading || s == StatusProcessing
-}
-
-// Job tracks progress of one clip request.
-type Job struct {
-	ID          string
-	VideoID     string
-	Request     ClipRequest
-	Status      JobStatus
-	Error       string
-	OutputDir   string
-	Caption     string
-	Translation string
-
-	callbacks *ClipCallbacks
-
-	// Progress throttle state, guarded by Service.mu.
-	lastProgStage   string
-	lastProgPercent int
-	lastProgSpeed   string
-	lastProgAt      time.Time
-
-	finishedAt time.Time // when the job became StatusDone
-
-	// Last reported pipeline stage (with its detail), for callback re-attachment.
-	lastStage       string
-	lastStageDetail string
-}
 
 type Service struct {
 	cookies model.CookieRepository
@@ -83,52 +24,62 @@ type Service struct {
 	dataDir string
 	logger  *slog.Logger
 
-	mu          sync.Mutex
-	cond        *sync.Cond
-	concurrency int
-	activeJobs  int
-	jobs        map[string]*Job
-	order       []string
+	ytdlp *ytdlp
+	subs  *subtitles
 
-	postFileLocks map[string]*sync.Mutex
+	mu         sync.Mutex
+	cond       *sync.Cond
+	activeJobs int
+	wakes      int
+	jobs       map[string]*job
+	order      []string
+
+	fileLocks     map[string]*sync.Mutex
+	translatePost func(ctx context.Context, cfg translate.Config, text, lang string) (string, error)
 }
 
-func NewService(cookies model.CookieRepository, cfg *settings.Provider, dataDir string, concurrency int, logger *slog.Logger) *Service {
-	if concurrency < 1 {
-		concurrency = 1
-	}
+func NewService(cookies model.CookieRepository, cfg *settings.Provider, dataDir string, logger *slog.Logger) *Service {
+	yt := newYTDLP(cfg, logger)
 	s := &Service{
-		cookies:     cookies,
-		cfg:         cfg,
-		dataDir:     filepath.Join(dataDir, "downloads", "youtube"),
-		logger:      logger,
-		jobs:        make(map[string]*Job),
-		concurrency: concurrency,
+		cookies: cookies,
+		cfg:     cfg,
+		dataDir: filepath.Join(dataDir, "downloads", "youtube"),
+		logger:  logger,
+		ytdlp:   yt,
+		subs:    &subtitles{cfg: cfg, ytdlp: yt, logger: logger, wait: sleep},
+		jobs:    make(map[string]*job),
 
-		postFileLocks: make(map[string]*sync.Mutex),
+		fileLocks:     make(map[string]*sync.Mutex),
+		translatePost: translate.Post,
 	}
 	s.cond = sync.NewCond(&s.mu)
+	cfg.OnChange(s.wakeQueue)
 	return s
 }
 
-func (s *Service) SetConcurrency(n int) {
-	if n < 1 {
-		n = 1
-	}
+func (s *Service) wakeQueue() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.concurrency = n
+	s.wakes++
 	s.cond.Broadcast()
-	s.logger.Info("downloader concurrency updated", slog.Int("concurrency", n))
 }
 
-func (s *Service) acquireSlot() {
+func (s *Service) acquireSlot(ctx context.Context) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for s.activeJobs >= s.concurrency {
-		s.cond.Wait()
+	for {
+		wakes := s.wakes
+		s.mu.Unlock()
+		limit := s.cfg.Int(ctx, settings.DownloadConcurrency)
+		s.mu.Lock()
+		if s.activeJobs < limit {
+			s.activeJobs++
+			return
+		}
+		if wakes == s.wakes {
+			s.cond.Wait()
+		}
 	}
-	s.activeJobs++
 }
 
 func (s *Service) releaseSlot() {
@@ -138,492 +89,278 @@ func (s *Service) releaseSlot() {
 	s.cond.Broadcast()
 }
 
-func (s *Service) SubmitWithCallbacks(ctx context.Context, req ClipRequest, cbs *ClipCallbacks) (*Job, error) {
-	var startMs, endMs float64
-	if req.Start != "" || req.End != "" {
-		var err error
-		if startMs, err = ParseTimecode(req.Start); err != nil {
-			return nil, fmt.Errorf("invalid start: %w", err)
-		}
-		if endMs, err = ParseTimecode(req.End); err != nil {
-			return nil, fmt.Errorf("invalid end: %w", err)
-		}
-		if endMs <= startMs {
-			return nil, fmt.Errorf("end %s must be after start %s", req.End, req.Start)
-		}
+// Submit starts a job for req, or joins the running job of the same request, and reports to w.
+func (s *Service) Submit(ctx context.Context, req ClipRequest, w Watcher) error {
+	startMs, endMs, err := req.Bounds()
+	if err != nil {
+		return err
 	}
-
 	if req.URL == "" {
-		return nil, fmt.Errorf("url is required")
+		return errors.New("url is required")
 	}
 	videoID, err := videoIDFromURL(req.URL)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	if req.Quality == "" && !req.HQ && !req.Shorts {
 		req.Quality = "1080p"
 	}
-
-	job := &Job{
-		ID:      clipName(videoID, req, startMs, endMs),
-		VideoID: videoID,
-		Request: req,
-		Status:  StatusPending,
-	}
+	id := clipName(videoID, req, startMs, endMs)
 
 	s.mu.Lock()
-	if existing, ok := s.jobs[job.ID]; ok {
-		switch existing.Status {
-		case StatusError:
-			// Failed run: drop it so this submit starts a fresh attempt.
-			delete(s.jobs, job.ID)
-		case StatusDone:
-			// Posts carry several files; rerunning hits the post manifest and delivers all of them.
-			if existing.OutputDir != "" && !isPostJob(existing.Request) {
-				if _, err := os.Stat(existing.OutputDir); err == nil {
-					// Already produced & file exists on disk: serve instantly through callbacks.
-					existing.callbacks = cbs
-					output := existing.OutputDir
-					caption := existing.Caption
-					snap := snapshot(existing)
-					s.mu.Unlock()
-					if cbs != nil && cbs.OnDone != nil {
-						go cbs.OnDone(output, caption)
-					}
-					return snap, nil
-				}
-			}
-			// File was deleted from disk or OutputDir is empty: drop stale job so fresh attempt starts.
-			delete(s.jobs, job.ID)
-		default:
-			// Still running: re-point callbacks so the new status message keeps receiving stage/progress updates.
-			existing.callbacks = cbs
-			snap := snapshot(existing)
+	if j, ok := s.jobs[id]; ok {
+		switch {
+		case j.status == statusRunning:
+			wt := watch(w)
+			j.watchers = append(j.watchers, wt)
+			wt.showLocked(j.state)
 			s.mu.Unlock()
-			if cbs != nil && cbs.OnStage != nil {
-				s.snapshotStage(existing, cbs)
-			}
-			return snap, nil
+			return nil
+		case j.status == statusDone && !j.result.TranslationFailed && j.result.onDisk():
+			state, res := j.state, j.result
+			s.mu.Unlock()
+			go func() {
+				w.Update(state)
+				w.Done(res)
+			}()
+			return nil
 		}
 	}
-	s.jobs[job.ID] = job
-	s.order = append(slices.DeleteFunc(s.order, func(id string) bool { return id == job.ID }), job.ID)
-	if cbs != nil {
-		job.callbacks = cbs
-	}
-	snap := snapshot(job)
+	j := &job{id: id, videoID: videoID, req: req, status: statusRunning, watchers: []*watching{watch(w)}}
+	s.jobs[id] = j
+	s.order = append(slices.DeleteFunc(s.order, func(other string) bool { return other == id }), id)
 	s.mu.Unlock()
 
-	go s.run(context.WithoutCancel(ctx), job)
-	return snap, nil
+	go s.run(context.WithoutCancel(ctx), j)
+	return nil
 }
-
-// snapshot copies a job for callers outside the service; the caller must hold s.mu.
-func snapshot(job *Job) *Job {
-	c := *job
-	c.callbacks = nil
-	return &c
-}
-
-// callbacksOf returns the job's current callbacks; a resubmit may re-point them at any time.
-func (s *Service) callbacksOf(job *Job) *ClipCallbacks {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return job.callbacks
-}
-
-func (s *Service) setTranslation(job *Job, providerModel string) {
-	s.mu.Lock()
-	job.Translation = providerModel
-	s.mu.Unlock()
-}
-
-// ProgressUpdate holds real-time progress details for heavy stages (download / re-encode).
-type ProgressUpdate struct {
-	Stage   string
-	Percent int
-	Speed   string // e.g. "4.12MiB/s" or "2.45x"
-	ETA     string // e.g. "00:03"
-	Size    string // e.g. "25.40MiB"
-	Detail  string // e.g. "Burning subtitles" or "Extracting MP3"
-}
-
-// ClipCallbacks receives progress events for one job. All fields optional.
-type ClipCallbacks struct {
-	OnStage             func(stage, detail string)
-	OnHashtags          func(tags []string)
-	OnTranslation       func(providerModel string)
-	OnTranslationFailed func()
-	OnTranslateAttempt  func(providerModel string) // fired before the Gemini request
-	OnProgress          func(p ProgressUpdate)     // throttled
-	OnDone              func(path, caption string)
-	OnPostDone          func(media []PostMedia, caption string) // Instagram/X posts; falls back to OnDone with the first item
-	OnError             func(message string)                    // user-facing text
-}
-
-// Stage names reported via ClipCallbacks.OnStage.
-const (
-	StageQueued    = "queued"
-	StageMetadata  = "metadata"
-	StageSubtitles = "subtitles"
-	StageTranslate = "translate"
-	StageDownload  = "download"
-	StageReencode  = "reencode"
-	StageUpload    = "upload"
-)
 
 // jobTimeout bounds the work of one job.
 const jobTimeout = time.Hour
 
-func (s *Service) run(ctx context.Context, job *Job) {
-	s.reportStage(job, StageQueued, "")
-	s.acquireSlot()
+func (s *Service) run(ctx context.Context, j *job) {
+	s.setStage(j, StageQueued, "")
+	s.acquireSlot(ctx)
 	defer s.releaseSlot()
 
 	// Starts after the queue wait, so a hung yt-dlp or ffmpeg cannot hold the slot forever.
 	ctx, cancel := context.WithTimeout(ctx, jobTimeout)
 	defer cancel()
 
-	if isPostJob(job.Request) {
-		s.runPost(ctx, job)
+	produce := s.produceClip
+	if isPostJob(j.req) {
+		produce = s.producePost
+	}
+	res, err := produce(ctx, j)
+	if err != nil {
+		s.fail(j, err)
 		return
 	}
+	s.finish(j, res)
+	s.logger.Info("job ready", slog.String("job", j.id), slog.Int("files", len(res.Media)))
+}
 
+func (s *Service) produceClip(ctx context.Context, j *job) (Result, error) {
 	// Serve instantly when this exact request was produced before.
-	clipPath := s.outputPathFor(job)
+	clipPath := s.outputPathFor(j)
 	if marker := readCacheHit(clipPath); marker != nil {
-		s.serveFromCache(job, clipPath, marker)
-		return
+		return s.cachedResult(j, clipPath, marker), nil
 	}
 
-	s.setStatus(job, StatusDownloading)
-	s.reportStage(job, StageDownload, "")
-
-	cookieFile, cleanup, err := s.prepareCookieFile(ctx, cookieDomainFor(job.Request.URL))
+	s.setStage(j, StageMetadata, "")
+	cookieFile, cleanup, err := s.prepareCookieFile(ctx, cookieDomainFor(j.req.URL))
 	if err != nil {
 		s.logger.Warn("cookies unavailable, continuing without", slog.Any("error", err))
 	} else {
 		defer cleanup()
 	}
 
-	s.reportStage(job, StageMetadata, "")
-	meta, err := s.ExtractMetadata(ctx, job.Request.URL, job.VideoID, cookieFile)
+	meta, err := s.ExtractMetadata(ctx, j.req.URL, j.videoID, cookieFile)
 	if err != nil {
-		s.fail(job, "metadata extraction failed: "+err.Error())
-		return
+		return Result{}, fmt.Errorf("metadata extraction failed: %w", err)
 	}
-	s.reportStage(job, StageMetadata, DisplayTitle(meta))
-	if cbs := s.callbacksOf(job); cbs != nil && cbs.OnHashtags != nil {
-		cbs.OnHashtags(AllHashtags(meta))
-	}
+	s.update(j, func(st *JobState) { st.Title, st.Hashtags = DisplayTitle(meta), HashtagsNotInTitle(meta) })
 
+	c := &clipJob{job: j, meta: meta, cookieFile: cookieFile, path: clipPath}
 	// Clamp the requested interval to the real video length before any work.
-	full := job.Request.Start == "" && job.Request.End == ""
-	var startMs, endMs float64
-	if !full {
-		startMs, endMs, err = s.resolveSegmentBounds(ctx, meta, job.Request)
+	if !j.req.Full() {
+		c.startMs, c.endMs, err = s.resolveSegmentBounds(ctx, meta, j.req)
 		if err != nil {
-			s.fail(job, err.Error())
-			return
+			return Result{}, err
 		}
-		if clamped := s.outputPath(job, startMs, endMs); clamped != clipPath {
-			clipPath = clamped
-			if marker := readCacheHit(clipPath); marker != nil {
-				s.serveFromCache(job, clipPath, marker)
-				return
-			}
-		}
+		c.path = s.outputPath(j, c.startMs, c.endMs)
 	}
-	if full && job.Request.AudioOnly && !job.Request.Shorts {
-		if err := checkFullAudioLength(meta.Duration, s.telegramFileLimitBytes(ctx)); err != nil {
-			s.fail(job, err.Error())
-			return
-		}
-	}
-	progress := func(p ProgressUpdate) { s.reportProgress(job, p) }
-	// fetch downloads the source into out unless it is already there; false means the job failed.
-	fetch := func(out string) bool {
-		if _, err := os.Stat(out); !os.IsNotExist(err) {
-			return true
-		}
-		if err := s.fetchMedia(ctx, job, dlOpts{req: job.Request, out: out, cookie: cookieFile,
-			startMs: startMs, endMs: endMs, vertical: meta.IsVertical(), onProgress: progress}); err != nil {
-			s.fail(job, "download failed: "+err.Error())
-			return false
-		}
-		return true
+	unlock := s.lockFiles(c.path)
+	defer unlock()
+	if marker := readCacheHit(c.path); marker != nil {
+		return s.cachedResult(j, c.path, marker), nil
 	}
 
+	var translation string
 	switch {
-	case job.Request.AudioOnly:
-		s.reportStage(job, StageDownload, "")
-		rawMedia := filepath.Join(s.workbenchDir(job.VideoID), job.ID+"_raw.mp4")
-		if _, err := os.Stat(clipPath); os.IsNotExist(err) {
-			if !fetch(rawMedia) {
-				return
-			}
-			s.setStatus(job, StatusProcessing)
-			s.reportStage(job, StageReencode, "mp3")
-			durMS := endMs - startMs
-			if full {
-				durMS = max(meta.Duration*1000, 0)
-			}
-			if err := s.ExtractAudioMP3(ctx, rawMedia, clipPath, durMS, progress); err != nil {
-				s.fail(job, "mp3 conversion failed: "+err.Error())
-				return
-			}
-		}
-	case full:
-		s.reportStage(job, StageDownload, "")
-		if !fetch(clipPath) {
-			return
-		}
-		s.setStatus(job, StatusProcessing)
-		s.reportStage(job, StageReencode, "")
-		if finalPath, rerr := s.ReencodeWithSubs(ctx, clipPath, "", false, 0, nil); rerr == nil {
-			clipPath = finalPath
-		}
+	case j.req.AudioOnly:
+		err = s.makeAudio(ctx, c)
+	case j.req.Full():
+		err = s.makeWhole(ctx, c)
 	default:
-		var trimmedVTT string
-		if lang := job.Request.SubsLang; lang != "" {
-			s.setStatus(job, StatusProcessing)
-			s.reportStage(job, StageSubtitles, lang)
-			trimmedVTT, err = s.subtitlesForClip(ctx, meta, job, lang, cookieFile, startMs, endMs)
-			if err != nil {
-				// User explicitly asked for subs; don't deliver a clip without them.
-				s.fail(job, "subtitles unavailable ("+lang+"): "+err.Error())
-				return
-			}
-		}
-
-		s.setStatus(job, StatusDownloading)
-		s.reportStage(job, StageDownload, "")
-		if !fetch(clipPath) {
-			return
-		}
-
-		s.setStatus(job, StatusProcessing)
-		s.reportStage(job, StageReencode, "")
-		finalPath, rerr := s.ReencodeWithSubs(ctx, clipPath, trimmedVTT, job.Request.GIF, endMs-startMs, progress)
-		if rerr != nil {
-			s.fail(job, "re-encode failed: "+rerr.Error())
-			return
-		}
-		clipPath = finalPath
+		translation, err = s.makeSegment(ctx, c)
+	}
+	if err != nil {
+		return Result{}, err
+	}
+	if err := checkFileSize(c.path, s.telegramFileLimitBytes(ctx)); err != nil {
+		return Result{}, err
 	}
 
-	if err := checkFileSize(clipPath, s.telegramFileLimitBytes(ctx)); err != nil {
-		s.fail(job, err.Error())
-		return
-	}
-
-	var caption string
-	if job.Request.Shorts && full {
-		caption = FormatCaption(DisplayTitle(meta), CaptionHashtags(meta))
-	}
-
-	s.mu.Lock()
-	translation := job.Translation
-	s.mu.Unlock()
 	baseTitle, altTitle := displayTitleParts(meta)
-	writeCacheMarker(clipPath, cacheMarker{
+	writeCacheMarker(c.path, cacheMarker{
 		Title:       baseTitle,
 		AltTitle:    altTitle,
-		Tags:        AllHashtags(meta),
+		Tags:        HashtagsNotInTitle(meta),
 		Translation: translation,
 	})
-	s.markDone(job, clipPath, caption)
-	s.reportStage(job, StageUpload, "")
-	s.notifyDone(job, clipPath, caption)
-	s.logger.Info("clip ready", slog.String("job", job.ID), slog.String("output", clipPath))
+	var caption string
+	if j.req.Shorts && j.req.Full() {
+		caption = FormatCaption(DisplayTitle(meta), CaptionHashtags(meta))
+	}
+	return clipResult(c.path, caption), nil
 }
 
-// fetchMedia downloads the job's section (or the whole video when the bounds are empty) and retries
-// with the fallback fetch path when the result turns out to be an incomplete stream.
-func (s *Service) fetchMedia(ctx context.Context, job *Job, o dlOpts) error {
-	err := s.download(ctx, o)
-	if errors.Is(err, ErrIncompleteStream) {
-		s.logger.Warn("incomplete stream detected, retrying with fallback fetch strategy", slog.String("job", job.ID), slog.Any("error", err))
-		_ = os.Remove(o.out)
-		o.fallback = true
-		err = s.download(ctx, o)
+type clipJob struct {
+	*job
+	meta           *SourceMeta
+	cookieFile     string
+	startMs, endMs float64
+	path           string
+}
+
+func (s *Service) fetchSource(ctx context.Context, c *clipJob, out string) error {
+	if _, err := os.Stat(out); !os.IsNotExist(err) {
+		return nil
 	}
-	return err
+	s.setStage(c.job, StageDownload, "")
+	err := s.ytdlp.download(ctx, dlOpts{req: c.req, out: out, cookie: c.cookieFile, infoPath: s.infoPath(c.videoID),
+		startMs: c.startMs, endMs: c.endMs, vertical: c.meta.IsVertical(), onProgress: s.progressOf(c)})
+	if err != nil {
+		return fmt.Errorf("download failed: %w", err)
+	}
+	return nil
+}
+
+func (s *Service) progressOf(c *clipJob) func(ProgressUpdate) {
+	return func(p ProgressUpdate) { s.reportProgress(c.job, p) }
+}
+
+func (s *Service) makeAudio(ctx context.Context, c *clipJob) error {
+	durMS := c.endMs - c.startMs
+	if c.req.Full() {
+		durMS = max(c.meta.Duration*1000, 0)
+		if !c.req.Shorts {
+			if err := checkFullAudioLength(c.meta.Duration, s.telegramFileLimitBytes(ctx)); err != nil {
+				return err
+			}
+		}
+	}
+	if _, err := os.Stat(c.path); !os.IsNotExist(err) {
+		return nil
+	}
+	rawMedia := filepath.Join(s.workbenchDir(c.videoID), c.id+"_raw.mp4")
+	if err := s.fetchSource(ctx, c, rawMedia); err != nil {
+		return err
+	}
+	s.setStage(c.job, StageReencode, "")
+	if err := s.ExtractAudioMP3(ctx, rawMedia, c.path, durMS, s.progressOf(c)); err != nil {
+		return fmt.Errorf("mp3 conversion failed: %w", err)
+	}
+	return nil
+}
+
+func (s *Service) makeWhole(ctx context.Context, c *clipJob) error {
+	if err := s.fetchSource(ctx, c, c.path); err != nil {
+		return err
+	}
+	s.setStage(c.job, StageReencode, "")
+	finalPath, err := s.ReencodeWithSubs(ctx, c.path, "", false, 0, nil)
+	if err != nil {
+		s.logger.Warn("re-encode failed, sending the file as downloaded", slog.String("job", c.id), slog.Any("error", err))
+		return nil
+	}
+	c.path = finalPath
+	return nil
+}
+
+func (s *Service) makeSegment(ctx context.Context, c *clipJob) (translation string, err error) {
+	var trimmedVTT string
+	if lang := c.req.SubsLang; lang != "" {
+		s.setStage(c.job, StageSubtitles, lang)
+		dir := s.workbenchDir(c.videoID)
+		trimmedVTT, translation, err = s.subs.forClip(ctx, c.meta, subtitleRequest{
+			url: c.req.URL, videoID: c.videoID, lang: lang, noLLM: c.req.SubsNoLLM, cookieFile: c.cookieFile,
+			startMs: c.startMs, endMs: c.endMs,
+			dir:         dir,
+			outPath:     filepath.Join(dir, clipName(c.videoID, c.req, c.startMs, c.endMs)+"_trimmed.vtt"),
+			onTranslate: func(detail string) { s.setStage(c.job, StageTranslate, detail) },
+		})
+		if err != nil {
+			return "", fmt.Errorf("subtitles unavailable (%s): %w", lang, err)
+		}
+		if translation != "" {
+			s.update(c.job, func(st *JobState) { st.Translator = translation })
+		}
+	}
+
+	if err := s.fetchSource(ctx, c, c.path); err != nil {
+		return "", err
+	}
+	s.setStage(c.job, StageReencode, "")
+	c.path, err = s.ReencodeWithSubs(ctx, c.path, trimmedVTT, c.req.GIF, c.endMs-c.startMs, s.progressOf(c))
+	if err != nil {
+		return "", fmt.Errorf("re-encode failed: %w", err)
+	}
+	return translation, nil
+}
+
+func clipResult(path, caption string) Result {
+	return Result{Media: []PostMedia{{Path: path, Video: true}}, Caption: caption}
 }
 
 // clipName is the base name shared by job IDs and output files: "<id>_full<variant>" or "<id>_<start>-<end><variant>".
 func clipName(videoID string, req ClipRequest, startMs, endMs float64) string {
-	if req.Start == "" && req.End == "" {
+	if req.Full() {
 		return videoID + "_full" + variantSuffix(req)
 	}
 	return fileNameWithTimecodeVariant(videoID, startMs, endMs, variantSuffix(req))
 }
 
 // outputPath is the final file for the job's request with the given (clamped) bounds.
-func (s *Service) outputPath(job *Job, startMs, endMs float64) string {
+func (s *Service) outputPath(j *job, startMs, endMs float64) string {
 	ext := ".mp4"
-	if job.Request.AudioOnly {
+	if j.req.AudioOnly {
 		ext = ".mp3"
 	}
-	return filepath.Join(s.workbenchDir(job.VideoID), clipName(job.VideoID, job.Request, startMs, endMs)+ext)
+	return filepath.Join(s.workbenchDir(j.videoID), clipName(j.videoID, j.req, startMs, endMs)+ext)
 }
 
 // outputPathFor is the output file for the request's bounds as given (before clamping).
-func (s *Service) outputPathFor(job *Job) string {
-	startMs, endMs := mustParsePair(job.Request.Start, job.Request.End)
-	return s.outputPath(job, startMs, endMs)
+func (s *Service) outputPathFor(j *job) string {
+	startMs, endMs, _ := j.req.Bounds()
+	return s.outputPath(j, startMs, endMs)
 }
 
-func (s *Service) serveFromCache(job *Job, clipPath string, marker *cacheMarker) {
-	s.logger.Info("cache hit", slog.String("job", job.ID), slog.String("output", clipPath))
+func (s *Service) cachedResult(j *job, clipPath string, marker *cacheMarker) Result {
+	s.logger.Info("cache hit", slog.String("job", j.id), slog.String("output", clipPath))
 	title := marker.Title
 	if marker.AltTitle != "" {
 		title = marker.AltTitle
 	}
-	s.reportStage(job, StageMetadata, title)
-	if marker.Translation != "" {
-		s.setTranslation(job, marker.Translation)
-	}
-	if cbs := s.callbacksOf(job); cbs != nil {
-		if cbs.OnHashtags != nil && len(marker.Tags) > 0 {
-			cbs.OnHashtags(marker.Tags)
-		}
-		if cbs.OnTranslation != nil && marker.Translation != "" {
-			cbs.OnTranslation(marker.Translation)
-		}
-	}
-	s.reportStage(job, StageUpload, "")
-
+	s.update(j, func(st *JobState) {
+		st.Title, st.Hashtags, st.Translator = title, marker.Tags, marker.Translation
+	})
 	caption := ""
 	if marker.Title != "" {
 		caption = FormatCaption(title, marker.Tags[:min(len(marker.Tags), 5)])
 	}
-	s.markDone(job, clipPath, caption)
-	s.notifyDone(job, clipPath, caption)
-}
-
-// markDone records a finished job's output.
-func (s *Service) markDone(job *Job, output, caption string) {
-	s.mu.Lock()
-	job.Status = StatusDone
-	job.OutputDir = output
-	job.Caption = caption
-	job.finishedAt = time.Now()
-	s.mu.Unlock()
-}
-
-func (s *Service) reportStage(job *Job, stage, detail string) {
-	s.mu.Lock()
-	job.lastStage = stage
-	job.lastStageDetail = detail
-	cbs := job.callbacks
-	s.mu.Unlock()
-	if cbs != nil && cbs.OnStage != nil {
-		cbs.OnStage(stage, detail)
-	}
-}
-
-func (s *Service) notifyDone(job *Job, path, caption string) {
-	cbs := s.callbacksOf(job)
-	if cbs != nil && cbs.OnDone != nil {
-		cbs.OnDone(path, caption)
-	}
-}
-
-func (s *Service) reportProgress(job *Job, p ProgressUpdate) {
-	s.mu.Lock()
-	cbs := job.callbacks
-	if cbs == nil || cbs.OnProgress == nil {
-		s.mu.Unlock()
-		return
-	}
-	now := time.Now()
-	shouldEmit := job.lastProgStage != p.Stage ||
-		now.Sub(job.lastProgAt) >= 1500*time.Millisecond &&
-			(abs(p.Percent-job.lastProgPercent) >= 5 || p.Speed != job.lastProgSpeed) ||
-		p.Percent >= 100 && job.lastProgPercent < 100
-	if shouldEmit {
-		job.lastProgStage = p.Stage
-		job.lastProgPercent = p.Percent
-		job.lastProgSpeed = p.Speed
-		job.lastProgAt = now
-	}
-	s.mu.Unlock()
-
-	if shouldEmit {
-		cbs.OnProgress(p)
-	}
-}
-
-func abs(v int) int {
-	if v < 0 {
-		return -v
-	}
-	return v
-}
-
-func (s *Service) snapshotStage(job *Job, cbs *ClipCallbacks) {
-	s.mu.Lock()
-	stage, detail := job.lastStage, job.lastStageDetail
-	lastPct := job.lastProgPercent
-	lastSpd := job.lastProgSpeed
-	s.mu.Unlock()
-
-	if stage == "" {
-		stage = StageQueued
-	}
-	cbs.OnStage(stage, detail)
-	if lastPct > 0 && (stage == StageDownload || stage == StageReencode) {
-		cbs.OnProgress(ProgressUpdate{Stage: stage, Percent: lastPct, Speed: lastSpd})
-	}
-}
-
-func (s *Service) setStatus(job *Job, status JobStatus) {
-	s.mu.Lock()
-	job.Status = status
-	s.mu.Unlock()
-}
-
-func (s *Service) fail(job *Job, msg string) {
-	s.mu.Lock()
-	job.Status = StatusError
-	job.Error = msg
-	cbs := job.callbacks
-	s.mu.Unlock()
-	s.logger.Error("clip job failed", slog.String("job", job.ID), slog.String("error", msg))
-
-	if cbs != nil && cbs.OnError != nil {
-		cbs.OnError(FriendlyError(msg))
-	}
-}
-
-func (s *Service) prepareCookieFile(ctx context.Context, domain string) (string, func(), error) {
-	noop := func() {}
-	if s.cookies == nil {
-		return "", noop, fmt.Errorf("cookie repository is not configured")
-	}
-	cookie, err := s.cookies.GetByDomain(ctx, domain)
-	if err != nil {
-		return "", noop, err
-	}
-	if cookie == nil || cookie.Content == "" {
-		return "", noop, fmt.Errorf("no cookies stored for %s", domain)
-	}
-	f, err := os.CreateTemp("", "ytdlp-cookies-*.txt")
-	if err != nil {
-		return "", noop, err
-	}
-	if _, err := f.WriteString(cookie.Content); err != nil {
-		_ = f.Close()
-		_ = os.Remove(f.Name())
-		return "", noop, err
-	}
-	if err := f.Close(); err != nil {
-		_ = os.Remove(f.Name())
-		return "", noop, err
-	}
-	cleanup := func() { _ = os.Remove(f.Name()) }
-	return f.Name(), cleanup, nil
+	return clipResult(clipPath, caption)
 }
 
 func (s *Service) workbenchDir(videoID string) string {
@@ -661,8 +398,8 @@ func (s *Service) CleanStorage() (freedBytes int64, removedFiles int, err error)
 	now := time.Now()
 	for _, j := range s.jobs {
 		// Recently finished jobs may still be uploading their output.
-		if j.VideoID != "" && (j.Status.Active() || j.Status == StatusDone && now.Sub(j.finishedAt) < 5*time.Minute) {
-			protectedVideoIDs[j.VideoID] = true
+		if j.videoID != "" && (j.status == statusRunning || j.status == statusDone && now.Sub(j.finishedAt) < 5*time.Minute) {
+			protectedVideoIDs[j.videoID] = true
 		}
 	}
 	s.mu.Unlock()
@@ -700,7 +437,7 @@ func (s *Service) CleanStorage() (freedBytes int64, removedFiles int, err error)
 
 	s.mu.Lock()
 	for id, j := range s.jobs {
-		if (j.Status == StatusDone || j.Status == StatusError) && !protectedVideoIDs[j.VideoID] {
+		if j.status != statusRunning && !protectedVideoIDs[j.videoID] {
 			delete(s.jobs, id)
 		}
 	}
@@ -737,20 +474,23 @@ func (s *Service) GetEncodeOptions(ctx context.Context, hasSubs bool) EncodeOpti
 
 // resolveSegmentBounds clamps the requested interval to the actual video length and enforces the duration limit.
 func (s *Service) resolveSegmentBounds(ctx context.Context, meta *SourceMeta, req ClipRequest) (float64, float64, error) {
-	startMs, endMs := mustParsePair(req.Start, req.End)
+	startMs, endMs, err := req.Bounds()
+	if err != nil {
+		return 0, 0, err
+	}
 	if meta != nil && meta.Duration > 0 {
 		videoEndMs := meta.Duration * 1000.0
 		if startMs >= videoEndMs {
-			return 0, 0, fmt.Errorf("start %s is beyond the end of the video (%s)", req.Start, FormatTimecode(videoEndMs))
+			return 0, 0, userError(fmt.Sprintf("start %s is beyond the end of the video (%s)", req.Start, FormatTimecode(videoEndMs)))
 		}
 		if endMs > videoEndMs {
 			endMs = videoEndMs
 		}
 	}
 	if maxDur := s.maxSegmentDuration(ctx, req.HQ); endMs-startMs > maxDur {
-		return 0, 0, fmt.Errorf(
+		return 0, 0, userError(fmt.Sprintf(
 			"interval %s-%s is too long (%.0f s), maximum is %.0f seconds",
-			req.Start, req.End, (endMs-startMs)/1000, maxDur/1000)
+			req.Start, req.End, (endMs-startMs)/1000, maxDur/1000))
 	}
 	return startMs, endMs, nil
 }
@@ -775,11 +515,11 @@ func (s *Service) telegramFileLimitBytes(ctx context.Context) int64 {
 // checkFullAudioLength rejects a full track that cannot fit the upload limit at ~190 kbps (libmp3lame -q:a 2).
 func checkFullAudioLength(durationSec float64, limitBytes int64) error {
 	if durationSec <= 0 {
-		return errors.New("video length is unknown (live stream?). Add start and end times")
+		return userError("video length is unknown (live stream?). Add start and end times")
 	}
 	maxSec := float64(limitBytes) * 8 / 190_000
 	if durationSec > maxSec {
-		return fmt.Errorf("video is too long for a full MP3 (%.0f s), maximum is %.0f seconds. Add start and end times", durationSec, maxSec)
+		return userError(fmt.Sprintf("video is too long for a full MP3 (%.0f s), maximum is %.0f seconds. Add start and end times", durationSec, maxSec))
 	}
 	return nil
 }
@@ -790,69 +530,11 @@ func checkFileSize(path string, limitBytes int64) error {
 		return fmt.Errorf("output file missing: %w", err)
 	}
 	if st.Size() > limitBytes {
-		return fmt.Errorf(
+		return userError(fmt.Sprintf(
 			"file is too large: %.1f MB (Telegram bot limit is %d MB). Try a shorter interval",
-			float64(st.Size())/(1024*1024), limitBytes/(1024*1024))
+			float64(st.Size())/(1024*1024), limitBytes/(1024*1024)))
 	}
 	return nil
-}
-
-func mustParsePair(start, end string) (float64, float64) {
-	s, _ := ParseTimecode(start)
-	e, _ := ParseTimecode(end)
-	return s, e
-}
-
-// FriendlyError converts raw internal error text into a short actionable Telegram message.
-func FriendlyError(raw string) string {
-	switch {
-	// The apostrophe in "you're" varies between yt-dlp messages.
-	case strings.Contains(raw, "Sign in to confirm you") && strings.Contains(raw, "not a bot"):
-		return "YouTube requires authentication from this server. Add youtube.com cookies in the web panel and try again."
-
-	case strings.Contains(raw, "No supported JavaScript runtime"):
-		return "No JavaScript runtime (deno/node) available for yt-dlp. Rebuild the image: docker compose build."
-
-	case strings.Contains(raw, "invalid vtt content"),
-		strings.Contains(raw, "Did not get any data blocks"):
-		// Tracks were resolved from metadata, so this is a download failure, not a missing-subtitles case.
-		return "Subtitles exist for this video, but YouTube failed to serve them. Please try again later."
-
-	case strings.Contains(raw, "this video has no subtitles"),
-		strings.Contains(raw, "no subtitles available"),
-		strings.Contains(raw, "no subtitles found"),
-		strings.Contains(raw, "no usable subtitle track"):
-		return "This video has no subtitles."
-
-	case strings.Contains(raw, "is too long"):
-		return raw
-
-	case strings.Contains(raw, "The page needs to be reloaded"):
-		return "Cookies expired or revoked by YouTube. Export fresh cookies and update them in the web panel."
-
-	case strings.Contains(raw, "NSFW tweet requires authentication"),
-		strings.Contains(raw, "protected tweet"):
-		return "X shows this post only to signed-in users. Add x.com cookies in the web panel and try again."
-
-	case strings.Contains(raw, "Private video"),
-		strings.Contains(raw, "members-only"),
-		strings.Contains(raw, "Join this channel"):
-		return "Video is private or members-only. Cookies from an authorized account are required."
-
-	case strings.Contains(raw, "Video unavailable"),
-		strings.Contains(raw, "removed by the uploader"):
-		return "Video is unavailable or removed."
-
-	case strings.Contains(raw, "Too Many Requests"),
-		strings.Contains(raw, "HTTP 429"):
-		return "YouTube rate limit reached. Please try again later."
-
-	case isGooglevideoNetworkError(errors.New(raw)):
-		return "YouTube's video server did not respond. Please try again later."
-
-	default:
-		return "Error: " + format.Truncate(strings.TrimSpace(raw), 300, "...")
-	}
 }
 
 func truncate(s string, n int) string {

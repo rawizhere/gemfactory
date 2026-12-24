@@ -2,7 +2,6 @@ package settings
 
 import (
 	"fmt"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -10,12 +9,19 @@ import (
 	"gemfactory/internal/config"
 )
 
-// Key names a config value with its default and, for web-editable keys, its validation.
 type Key struct {
 	Name     string
 	Def      string
-	Masked   bool               // API-key style value, shown masked
-	Validate func(string) error // nil = free-form
+	Masked   bool // API-key style value, shown masked
+	Range    *Range
+	Options  []string
+	Validate func(string) error
+}
+
+// Range is an inclusive integer range.
+type Range struct {
+	Min int `json:"min"`
+	Max int `json:"max"`
 }
 
 // Check trims and validates v; an empty value clears the stored one and is always accepted.
@@ -23,6 +29,14 @@ func (k Key) Check(v string) (string, error) {
 	v = strings.TrimSpace(v)
 	if v == "" {
 		return "", nil
+	}
+	if r := k.Range; r != nil {
+		if n, err := strconv.Atoi(v); err != nil || n < r.Min || n > r.Max {
+			return "", fmt.Errorf("must be an integer between %d and %d", r.Min, r.Max)
+		}
+	}
+	if k.Options != nil && !slices.Contains(k.Options, v) {
+		return "", fmt.Errorf("must be one of: %s", strings.Join(k.Options, ", "))
 	}
 	if k.Validate != nil {
 		if err := k.Validate(v); err != nil {
@@ -32,34 +46,13 @@ func (k Key) Check(v string) (string, error) {
 	return v, nil
 }
 
-func intRange(min, max int) func(string) error {
-	return func(v string) error {
-		n, err := strconv.Atoi(strings.TrimSpace(v))
-		if err != nil || n < min || n > max {
-			return fmt.Errorf("must be an integer between %d and %d", min, max)
-		}
-		return nil
-	}
-}
-
-func oneOf(allowed ...string) func(string) error {
-	return func(v string) error {
-		if !slices.Contains(allowed, strings.TrimSpace(v)) {
-			return fmt.Errorf("must be one of: %s", strings.Join(allowed, ", "))
-		}
-		return nil
-	}
-}
-
 func intKey(name string, def, min, max int) Key {
-	return Key{Name: name, Def: strconv.Itoa(def), Validate: intRange(min, max)}
+	return Key{Name: name, Def: strconv.Itoa(def), Range: &Range{Min: min, Max: max}}
 }
 
 func boolKey(name string, def bool) Key {
-	return Key{Name: name, Def: strconv.FormatBool(def), Validate: oneOf("true", "false")}
+	return Key{Name: name, Def: strconv.FormatBool(def), Options: []string{"false", "true"}}
 }
-
-var bitrateRe = regexp.MustCompile(`^\d+k$`)
 
 // Web-editable keys, in the order the settings panel lists them.
 var (
@@ -70,13 +63,13 @@ var (
 	ClipMaxDurationHQSeconds = intKey("CLIP_MAX_DURATION_HQ_SECONDS", 30, 5, 600)
 	ClipMaxIntervals         = intKey("CLIP_MAX_INTERVALS", 5, 1, 50)
 	YTDLPProxy               = Key{Name: "YTDLP_PROXY"}
-	YTDLPCDNStrategy         = Key{Name: "YTDLP_CDN_STRATEGY", Def: "fallback_first", Validate: oneOf("fallback_first", "primary_first", "off")}
+	YTDLPCDNStrategy         = Key{Name: "YTDLP_CDN_STRATEGY", Def: "fallback_first", Options: []string{"fallback_first", "primary_first", "off"}}
 	YTDLPSocketTimeout       = intKey("YTDLP_SOCKET_TIMEOUT", 10, 3, 60)
 	YTDLPRetries             = intKey("YTDLP_RETRIES", 1, 0, 10)
 	ClipCRF                  = intKey("CLIP_CRF", 20, 15, 35)
 	SubsCRF                  = intKey("SUBS_CRF", 20, 15, 35)
-	ClipPreset               = Key{Name: "CLIP_PRESET", Def: "fast", Validate: oneOf("ultrafast", "superfast", "veryfast", "faster", "fast", "medium", "slow")}
-	ClipAudioBitrate         = Key{Name: "CLIP_AUDIO_BITRATE", Def: "192k", Validate: validateBitrate}
+	ClipPreset               = Key{Name: "CLIP_PRESET", Def: "fast", Options: []string{"ultrafast", "superfast", "veryfast", "faster", "fast", "medium", "slow"}}
+	ClipAudioBitrate         = Key{Name: "CLIP_AUDIO_BITRATE", Def: "192k", Options: []string{"128k", "192k", "256k", "320k"}}
 	ClipDeleteStatus         = boolKey("CLIP_DELETE_STATUS", false)
 	TranslationTimeout       = intKey("TRANSLATION_TIMEOUT", 180, 10, 600)
 	SubsYouTubeOnly          = boolKey("SUBS_YOUTUBE_ONLY", false)
@@ -120,13 +113,6 @@ func Lookup(name string) (Key, bool) {
 		return Key{}, false
 	}
 	return Editable[i], true
-}
-
-func validateBitrate(v string) error {
-	if !bitrateRe.MatchString(strings.TrimSpace(v)) {
-		return fmt.Errorf("must look like 192k")
-	}
-	return nil
 }
 
 // validateUserAgents requires a non-comment line, matching what scraper.ParseUserAgents accepts.

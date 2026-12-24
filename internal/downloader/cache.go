@@ -86,8 +86,8 @@ func (s *Service) CleanupOnce(ctx context.Context) (int, int64) {
 	protected := make(map[string]bool)
 	s.mu.Lock()
 	for _, j := range s.jobs {
-		if j.Status.Active() && j.VideoID != "" {
-			protected[j.VideoID] = true
+		if j.status == statusRunning && j.videoID != "" {
+			protected[j.videoID] = true
 		}
 	}
 	s.mu.Unlock()
@@ -129,7 +129,7 @@ func (s *Service) CleanupOnce(ctx context.Context) (int, int64) {
 	// Prune completed in-memory jobs to bound memory usage.
 	s.mu.Lock()
 	if len(s.jobs) > 100 {
-		newJobs := make(map[string]*Job)
+		newJobs := make(map[string]*job)
 		var newOrder []string
 		keepStart := len(s.order) - 50
 		if keepStart < 0 {
@@ -137,7 +137,7 @@ func (s *Service) CleanupOnce(ctx context.Context) (int, int64) {
 		}
 		for i, id := range s.order {
 			if j, ok := s.jobs[id]; ok {
-				if j.Status.Active() || i >= keepStart {
+				if j.status == statusRunning || i >= keepStart {
 					newJobs[id] = j
 					newOrder = append(newOrder, id)
 				}

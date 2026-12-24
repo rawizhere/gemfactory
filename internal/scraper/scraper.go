@@ -1,6 +1,7 @@
 package scraper
 
 import (
+	"context"
 	"strings"
 
 	"log/slog"
@@ -12,7 +13,8 @@ type Fetcher struct {
 	httpClient *HTTPClient
 }
 
-func NewFetcher(userAgents []string, logger *slog.Logger) *Fetcher {
+// NewFetcher takes userAgents as a function: it is asked before every request, so a changed setting applies at once.
+func NewFetcher(userAgents func(context.Context) []string, logger *slog.Logger) *Fetcher {
 	return &Fetcher{
 		logger:     logger,
 		httpClient: NewHTTPClient(userAgents, logger),
@@ -29,9 +31,4 @@ func ParseUserAgents(s string) []string {
 		}
 	}
 	return out
-}
-
-// SetUserAgents updates the scraper user agent pool at runtime.
-func (f *Fetcher) SetUserAgents(userAgents []string) {
-	f.httpClient.SetUserAgents(userAgents)
 }

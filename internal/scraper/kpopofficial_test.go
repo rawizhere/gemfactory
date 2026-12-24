@@ -341,26 +341,6 @@ func TestTrackName(t *testing.T) {
 	require.Equal(t, "MUAH!", trackName("MUAH!"))
 }
 
-func TestParseEventPageFromDocTBATrack(t *testing.T) {
-	html := `<html><body>
-<h1 class="entry-title">RIIZE – Digital Single</h1>
-<div class="entry-content">
-<table>
-<tr><td>Artist</td><td>RIIZE</td></tr>
-<tr><td>Album</td><td>Digital Single</td></tr>
-<tr><td>Title Track</td><td>To Be Announced (TBA)</td></tr>
-<tr><td>Release Date</td><td>October 26, 2026</td></tr>
-</table>
-</div></body></html>`
-
-	doc, err := newTestDoc(html)
-	require.NoError(t, err, "failed to parse html")
-
-	rels := parseEventPageFromDoc(doc, "https://kpopofficial.com/album/riize")
-	require.Len(t, rels, 1)
-	require.Empty(t, rels[0].TitleTrack, "TBA title track must not be stored")
-}
-
 func newTestDoc(html string) (*goquery.Document, error) {
 	return goquery.NewDocumentFromReader(strings.NewReader(html))
 }

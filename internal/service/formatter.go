@@ -89,25 +89,20 @@ func newReleaseLine(release *model.Release) ReleaseLine {
 	}
 
 	detail := mainEvent
-	if track != "" && !isTBA(track) && !strings.EqualFold(track, mainEvent) && !strings.EqualFold(track, album) {
+	if track != "" && !strings.EqualFold(track, mainEvent) && !strings.EqualFold(track, album) {
 		detail += " | " + track
 	}
 
-	line := ReleaseLine{Date: release.Date.Format("02.01"), Artist: artistName, Detail: detail}
-	if release.MV != "N/A" {
-		line.MV = release.MV
+	return ReleaseLine{
+		Date:    release.Date.Format("02.01"),
+		Artist:  artistName,
+		Detail:  detail,
+		MV:      release.MV,
+		Spotify: release.Spotify,
 	}
-	if release.Spotify != "N/A" {
-		line.Spotify = release.Spotify
-	}
-	return line
 }
 
 func cleanReleaseString(s string) string {
-	if s == "" || s == "N/A" {
-		return ""
-	}
-
 	s = strings.TrimSpace(s)
 
 	for {
@@ -146,11 +141,6 @@ func cleanReleaseString(s string) string {
 	}
 
 	return s
-}
-
-func isTBA(s string) bool {
-	low := strings.ToLower(s)
-	return strings.Contains(low, "to be announced") || strings.Contains(low, "tba")
 }
 
 func CleanReleaseTitle(title string) string {

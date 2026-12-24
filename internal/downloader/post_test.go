@@ -2,7 +2,6 @@ package downloader
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -99,23 +98,15 @@ func TestResubmitDonePostDeliversWholeAlbum(t *testing.T) {
 	}
 	newPostManifest("title", nil, "caption", media).save(filepath.Join(dir, "ig_ABC123_post.json"))
 
-	s.jobs["ig_ABC123_full"] = &Job{ID: "ig_ABC123_full", VideoID: "ig_ABC123", Request: req, Status: StatusDone, OutputDir: media[0].Path}
+	s.jobs["ig_ABC123_full"] = &job{id: "ig_ABC123_full", videoID: "ig_ABC123", req: req, status: statusDone, result: Result{Media: media, Post: true}}
 
-	got := make(chan []PostMedia, 1)
-	_, err := s.SubmitWithCallbacks(context.Background(), req, &ClipCallbacks{
-		OnPostDone: func(m []PostMedia, _ string) { got <- m },
-		OnDone:     func(string, string) { t.Error("OnDone must not be used for posts") },
-	})
-	require.NoError(t, err)
-	select {
-	case m := <-got:
-		require.Equal(t, media, m)
-	case <-time.After(5 * time.Second):
-		t.Fatal("album was not delivered")
-	}
+	w := newRecorder()
+	require.NoError(t, s.Submit(context.Background(), req, w))
+	res := w.wait(t)
+	require.True(t, res.Post)
+	require.Equal(t, media, res.Media)
 }
 
-// Resubmitting a running job while the worker reads its callbacks must be race-free (run with -race).
 func TestJobAccessIsRaceFree(t *testing.T) {
 	s := newTestService(t)
 	req := ClipRequest{URL: "https://www.instagram.com/p/RACE1/", Shorts: true}
@@ -125,39 +116,11 @@ func TestJobAccessIsRaceFree(t *testing.T) {
 	require.NoError(t, os.WriteFile(p, []byte("img"), 0644))
 	newPostManifest("title", []string{"#tag"}, "caption", []PostMedia{{Path: p}}).save(filepath.Join(dir, "ig_RACE1_post.json"))
 
-	done := make(chan struct{}, 2)
-	cbs := func() *ClipCallbacks {
-		return &ClipCallbacks{
-			OnStage:    func(string, string) {},
-			OnHashtags: func([]string) {},
-			OnPostDone: func([]PostMedia, string) { done <- struct{}{} },
-		}
-	}
-	job, err := s.SubmitWithCallbacks(context.Background(), req, cbs())
-	require.NoError(t, err)
-	_, err = s.SubmitWithCallbacks(context.Background(), req, cbs())
-	require.NoError(t, err)
-	_, _ = json.Marshal(job)
-	select {
-	case <-done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("post was not delivered")
-	}
-	waitForJobs(t, s)
-}
-
-func waitForJobs(t *testing.T, s *Service) {
-	t.Helper()
-	require.Eventually(t, func() bool {
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		for _, job := range s.jobs {
-			if job.Status.Active() {
-				return false
-			}
-		}
-		return true
-	}, 5*time.Second, time.Millisecond)
+	first, second := newRecorder(), newRecorder()
+	require.NoError(t, s.Submit(context.Background(), req, first))
+	require.NoError(t, s.Submit(context.Background(), req, second))
+	require.Len(t, first.wait(t).Media, 1)
+	require.Len(t, second.wait(t).Media, 1, "each requester gets the post")
 }
 
 func TestFormatPostCaption(t *testing.T) {
@@ -172,52 +135,25 @@ func TestFormatPostCaption(t *testing.T) {
 	require.Equal(t, strings.Repeat("🫧", 511)+"…", cut)
 }
 
-func stubYTDLPTweet(t *testing.T, response string) (fetches func() int) {
-	t.Helper()
-	bin, calls := t.TempDir(), filepath.Join(t.TempDir(), "calls")
-	require.NoError(t, os.WriteFile(filepath.Join(bin, "response.json"), []byte(response), 0644))
-	script := "#!/bin/sh\necho call >> '" + calls + "'\ncp '" + filepath.Join(bin, "response.json") + "' ./tweet.dump\n"
-	require.NoError(t, os.WriteFile(filepath.Join(bin, "yt-dlp"), []byte(script), 0755))
-	setYTDLPBinary := func(path string, ready bool) (oldPath string, oldReady bool) {
-		resolveMu.Lock()
-		defer resolveMu.Unlock()
-		oldPath, oldReady = binaryPath, binaryReady
-		binaryPath, binaryReady = path, ready
-		return oldPath, oldReady
+func newTweetService(t *testing.T, response string) (s *Service, fetches *atomic.Int32) {
+	s, fetches = newTestService(t), new(atomic.Int32)
+	s.ytdlp.run = func(_ context.Context, r ytdlpRun) ([]byte, string, error) {
+		fetches.Add(1)
+		return nil, "", os.WriteFile(filepath.Join(r.dir, "tweet.dump"), []byte(response), 0644)
 	}
-	oldPath, oldReady := setYTDLPBinary(filepath.Join(bin, "yt-dlp"), true)
-	t.Cleanup(func() { setYTDLPBinary(oldPath, oldReady) })
-	return func() int {
-		data, _ := os.ReadFile(calls)
-		return strings.Count(string(data), "call")
-	}
+	return s, fetches
 }
 
-func stubTranslatePost(t *testing.T, fn func(text, lang string) (string, error)) {
-	t.Helper()
-	old := translatePost
-	translatePost = func(_ context.Context, _ translate.Config, text, lang string) (string, error) { return fn(text, lang) }
-	t.Cleanup(func() { translatePost = old })
+func stubTranslatePost(s *Service, fn func(text, lang string) (string, error)) {
+	s.translatePost = func(_ context.Context, _ translate.Config, text, lang string) (string, error) { return fn(text, lang) }
 }
 
-func deliverTweet(t *testing.T, s *Service, lang string) (caption, translatedVia string, failed bool) {
+func deliverTweet(t *testing.T, s *Service, lang string) (res Result, translatedVia string) {
 	t.Helper()
-	captions := make(chan string, 1)
-	_, err := s.SubmitWithCallbacks(context.Background(),
-		ClipRequest{URL: "https://x.com/u/status/42", Shorts: true, CaptionLang: lang},
-		&ClipCallbacks{
-			OnTranslation:       func(v string) { translatedVia = v },
-			OnTranslationFailed: func() { failed = true },
-			OnPostDone:          func(_ []PostMedia, c string) { captions <- c },
-			OnError:             func(msg string) { t.Error(msg); captions <- "" },
-		})
-	require.NoError(t, err)
-	select {
-	case caption = <-captions:
-	case <-time.After(5 * time.Second):
-		t.Fatal("post was not delivered")
-	}
-	return caption, translatedVia, failed
+	w := newRecorder()
+	require.NoError(t, s.Submit(context.Background(), ClipRequest{URL: "https://x.com/u/status/42", Shorts: true, CaptionLang: lang}, w))
+	res = w.wait(t)
+	return res, w.last().Translator
 }
 
 func TestTweetCaptionTranslation(t *testing.T) {
@@ -227,46 +163,57 @@ func TestTweetCaptionTranslation(t *testing.T) {
 		_, _ = w.Write([]byte("img"))
 	}))
 	defer srv.Close()
-	fetches := stubYTDLPTweet(t, `{"rest_id": "42", "legacy": {"full_text": "첫 줄\n\n둘째 줄 #수이",
+	s, fetches := newTweetService(t, `{"rest_id": "42", "legacy": {"full_text": "첫 줄\n\n둘째 줄 #수이",
 		"extended_entities": {"media": [{"type": "photo", "url": "https://t.co/media", "media_url_https": "`+srv.URL+`/A.jpg"}]}}}`)
 
-	s := newTestService(t)
 	const original = "<b>첫 줄</b>\n\n둘째 줄 #수이"
 
 	calls := 0
-	stubTranslatePost(t, func(string, string) (string, error) { calls++; return "", errors.New("quota") })
-	caption, via, failed := deliverTweet(t, s, "en")
-	require.Equal(t, original, caption, "a failed translation keeps the original")
-	require.True(t, failed)
+	stubTranslatePost(s, func(string, string) (string, error) { calls++; return "", errors.New("quota") })
+	res, via := deliverTweet(t, s, "en")
+	require.Equal(t, original, res.Caption, "a failed translation keeps the original")
+	require.True(t, res.TranslationFailed)
 	require.Empty(t, via)
 
-	stubTranslatePost(t, func(text, lang string) (string, error) {
+	stubTranslatePost(s, func(text, lang string) (string, error) {
 		calls++
 		require.Equal(t, "첫 줄\n\n둘째 줄 #수이", text, "the whole tweet is translated")
 		require.Equal(t, "en", lang)
 		return "First line\n\nSecond line #수이", nil
 	})
-	caption, via, failed = deliverTweet(t, s, "en")
-	require.False(t, failed)
-	require.Equal(t, "<b>First line</b>\n\nSecond line #수이", caption, "a failure is retried")
+	res, via = deliverTweet(t, s, "en")
+	require.False(t, res.TranslationFailed)
+	require.Equal(t, "<b>First line</b>\n\nSecond line #수이", res.Caption, "a failure is retried")
 	require.Contains(t, via, "gemini/")
 
-	caption, _, _ = deliverTweet(t, s, "en")
-	require.Equal(t, "<b>First line</b>\n\nSecond line #수이", caption)
+	s.mu.Lock()
+	clear(s.jobs)
+	s.mu.Unlock()
+	res, _ = deliverTweet(t, s, "en")
+	require.Equal(t, "<b>First line</b>\n\nSecond line #수이", res.Caption)
 	require.Equal(t, 2, calls, "a stored translation is reused")
 
-	caption, via, _ = deliverTweet(t, s, "")
-	require.Equal(t, original, caption, "no language keeps the full original text")
+	res, via = deliverTweet(t, s, "")
+	require.Equal(t, original, res.Caption, "no language keeps the full original text")
 	require.Empty(t, via)
 	require.Equal(t, 2, calls)
-	require.Equal(t, 1, fetches(), "the tweet is fetched once")
+	require.EqualValues(t, 1, fetches.Load(), "the tweet is fetched once")
 	require.EqualValues(t, 1, mediaFetches.Load(), "media is downloaded once")
+}
+
+type slowUpload struct {
+	*recorder
+	started, finish chan struct{}
+}
+
+func (u slowUpload) Done(Result) {
+	close(u.started)
+	<-u.finish
 }
 
 func TestUploadDoesNotBlockTheSamePostInAnotherLanguage(t *testing.T) {
 	s := newTestService(t)
-	s.SetConcurrency(2)
-	stubTranslatePost(t, func(_, lang string) (string, error) { return "text in " + lang, nil })
+	stubTranslatePost(s, func(_, lang string) (string, error) { return "text in " + lang, nil })
 	dir := s.workbenchDir("tw_42")
 	p := filepath.Join(dir, "tw_42_1.jpg")
 	require.NoError(t, os.WriteFile(p, []byte("img"), 0644))
@@ -274,40 +221,30 @@ func TestUploadDoesNotBlockTheSamePostInAnotherLanguage(t *testing.T) {
 	m.TweetText = "원문"
 	m.save(filepath.Join(dir, "tw_42_post.json"))
 
-	uploading, finishUpload := make(chan struct{}), make(chan struct{})
-	_, err := s.SubmitWithCallbacks(context.Background(),
-		ClipRequest{URL: "https://x.com/u/status/42", Shorts: true, CaptionLang: "ru"},
-		&ClipCallbacks{OnPostDone: func([]PostMedia, string) { close(uploading); <-finishUpload }})
-	require.NoError(t, err)
-	defer waitForJobs(t, s)
-	defer close(finishUpload)
-	<-uploading
+	upload := slowUpload{newRecorder(), make(chan struct{}), make(chan struct{})}
+	require.NoError(t, s.Submit(context.Background(), ClipRequest{URL: "https://x.com/u/status/42", Shorts: true, CaptionLang: "ru"}, upload))
+	defer close(upload.finish)
+	<-upload.started
 
-	caption, _, _ := deliverTweet(t, s, "en")
-	require.Equal(t, "<b>text in en</b>", caption)
+	res, _ := deliverTweet(t, s, "en")
+	require.Equal(t, "<b>text in en</b>", res.Caption)
 }
 
 func TestTweetManifestWithoutTextIsRefetched(t *testing.T) {
-	fetches := stubYTDLPTweet(t, `{"rest_id": "42", "legacy": {"full_text": "one\ntwo"}}`)
-
-	s := newTestService(t)
+	s, fetches := newTweetService(t, `{"rest_id": "42", "legacy": {"full_text": "one\ntwo"}}`)
 	dir := s.workbenchDir("tw_42")
 	p := filepath.Join(dir, "tw_42_1.jpg")
 	require.NoError(t, os.WriteFile(p, []byte("img"), 0644))
 	newPostManifest("one", nil, "<b>one</b>", []PostMedia{{Path: p}}).save(filepath.Join(dir, "tw_42_post.json"))
 
-	failed := make(chan string, 1)
-	_, err := s.SubmitWithCallbacks(context.Background(), ClipRequest{URL: "https://x.com/u/status/42", Shorts: true},
-		&ClipCallbacks{
-			OnPostDone: func([]PostMedia, string) { failed <- "served the old manifest" },
-			OnError:    func(string) { failed <- "" },
-		})
-	require.NoError(t, err)
+	w := newRecorder()
+	require.NoError(t, s.Submit(context.Background(), ClipRequest{URL: "https://x.com/u/status/42", Shorts: true}, w))
 	select {
-	case msg := <-failed:
-		require.Empty(t, msg)
+	case <-w.done:
+		t.Fatal("served the old manifest")
+	case <-w.failed:
 	case <-time.After(5 * time.Second):
 		t.Fatal("job did not finish")
 	}
-	require.Equal(t, 1, fetches())
+	require.EqualValues(t, 1, fetches.Load())
 }

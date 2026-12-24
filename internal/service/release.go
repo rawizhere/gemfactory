@@ -70,23 +70,16 @@ func nearestYear(month int, now time.Time) int {
 	return now.Year()
 }
 
+func resolveMonth(query string, now time.Time) (month string, year int) {
+	month, rawYear, _ := strings.Cut(strings.ToLower(strings.TrimSpace(query)), "-")
+	if year, err := strconv.Atoi(rawYear); err == nil {
+		return month, year
+	}
+	return month, nearestYear(model.MonthNumber(month), now)
+}
+
 func (s *ReleaseService) GetReleasesForMonth(ctx context.Context, month string, femaleOnly, maleOnly bool) (ReleaseList, error) {
-	month = strings.ToLower(month)
-
-	var year int
-	if strings.Contains(month, "-") {
-		parts := strings.Split(month, "-")
-		if len(parts) == 2 {
-			month = parts[0]
-			if parsedYear, err := strconv.Atoi(parts[1]); err == nil {
-				year = parsedYear
-			}
-		}
-	}
-
-	if year == 0 {
-		year = nearestYear(model.MonthNumber(month), time.Now())
-	}
+	month, year := resolveMonth(month, time.Now())
 
 	var gender string
 	if femaleOnly {
@@ -110,56 +103,10 @@ func (s *ReleaseService) GetReleasesForMonth(ctx context.Context, month string, 
 		}
 	}
 
-	// Deduplicate releases for the same artist on the same date with matching album/title
-	type releaseKey struct {
-		artist string
-		date   string
-		main   string
-	}
-	dedupMap := make(map[releaseKey]*model.Release)
-	var orderedKeys []releaseKey
-
-	for i := range releases {
-		rel := &releases[i]
-		var aName string
-		if rel.Artist != nil {
-			aName = strings.ToLower(rel.Artist.Name)
-		}
-		mainEv := cleanReleaseString(rel.AlbumName)
-		if mainEv == "" {
-			mainEv = cleanReleaseString(rel.Title)
-		}
-		key := releaseKey{
-			artist: aName,
-			date:   rel.Date.Format("2006-01-02"),
-			main:   strings.ToLower(mainEv),
-		}
-
-		if existing, ok := dedupMap[key]; !ok {
-			dedupMap[key] = rel
-			orderedKeys = append(orderedKeys, key)
-		} else {
-			// Merge fields: prefer the entry with non-empty MV, Spotify, Track, etc.
-			if (existing.MV == "" || existing.MV == "N/A") && rel.MV != "" && rel.MV != "N/A" {
-				existing.MV = rel.MV
-			}
-			if (existing.Spotify == "" || existing.Spotify == "N/A") && rel.Spotify != "" && rel.Spotify != "N/A" {
-				existing.Spotify = rel.Spotify
-			}
-			if (existing.TitleTrack == "" || existing.TitleTrack == "N/A") && rel.TitleTrack != "" && rel.TitleTrack != "N/A" {
-				existing.TitleTrack = rel.TitleTrack
-			}
-			if strings.Contains(rel.SourceURL, "/album/") && !strings.Contains(existing.SourceURL, "/album/") {
-				existing.SourceURL = rel.SourceURL
-			}
-		}
-	}
-
-	list := ReleaseList{Title: fmt.Sprintf("Releases for %s %d", startDate.Month(), year)}
-	for _, k := range orderedKeys {
-		list.Lines = append(list.Lines, newReleaseLine(dedupMap[k]))
-	}
-	return list, nil
+	return ReleaseList{
+		Title: fmt.Sprintf("Releases for %s %d", startDate.Month(), year),
+		Lines: releaseLines(releases),
+	}, nil
 }
 
 var genericTitles = []string{
@@ -170,13 +117,10 @@ var genericTitles = []string{
 
 // upsert matches release against the artist's existing rows in memory and returns the updated row set.
 func (s *ReleaseService) upsert(ctx context.Context, release *model.Release, existing []model.Release) ([]model.Release, error) {
-	if err := s.validateRelease(release); err != nil {
-		return existing, err
-	}
-
 	release.Title = CleanReleaseTitle(release.Title)
 	release.AlbumName = CleanReleaseTitle(release.AlbumName)
 	release.TitleTrack = CleanReleaseTitle(release.TitleTrack)
+	dropPlaceholders(release)
 
 	titleLower := strings.ToLower(release.TitleTrack)
 	for _, generic := range genericTitles {
@@ -202,90 +146,70 @@ func (s *ReleaseService) upsert(ctx context.Context, release *model.Release, exi
 
 	match := findExisting(existing, release)
 	if match == nil {
+		if release.Title == "" {
+			release.Title = release.AlbumName
+		}
+		if err := s.validateRelease(release); err != nil {
+			return existing, err
+		}
 		if err := s.repo.Create(ctx, release); err != nil {
 			return existing, err
 		}
 		return append(existing, *release), nil
 	}
 
-	if release.Title != "" && release.Title != "N/A" {
-		match.Title = release.Title
-	}
-	if release.AlbumName != "" && release.AlbumName != "N/A" {
-		match.AlbumName = release.AlbumName
-	}
-	if release.TitleTrack != "" && release.TitleTrack != "N/A" {
-		match.TitleTrack = release.TitleTrack
-	}
-	if release.MV != "" && release.MV != "N/A" {
-		match.MV = release.MV
-	}
-	if release.Spotify != "" && release.Spotify != "N/A" {
-		match.Spotify = release.Spotify
+	dropPlaceholders(match)
+	old := mergedFields(match)
+	for i, f := range mergedFields(release) {
+		if *f != "" {
+			*old[i] = *f
+		}
 	}
 	if release.SourceURL != "" {
 		match.SourceURL = release.SourceURL
 	}
 	match.UpdatedAt = time.Now()
 
-	// Merge and drop same-date duplicates, keeping the richer row.
-	var dropped []int
+	updated := *match
+	var duplicates []int
 	for i := range existing {
 		r := &existing[i]
-		if r.ReleaseID == match.ReleaseID || !r.Date.Equal(match.Date) {
+		if r.ReleaseID == match.ReleaseID || !isDuplicateOf(r, &updated) {
 			continue
 		}
-		if strings.EqualFold(r.AlbumName, match.AlbumName) ||
-			strings.EqualFold(r.Title, match.Title) ||
-			r.AlbumName == "" {
-			if match.TitleTrack == "" && r.TitleTrack != "" {
-				match.TitleTrack = r.TitleTrack
-			}
-			if match.MV == "" && r.MV != "" {
-				match.MV = r.MV
-			}
-			if match.Spotify == "" && r.Spotify != "" {
-				match.Spotify = r.Spotify
-			}
-			if s.repo.Delete(ctx, r.ReleaseID) == nil {
-				dropped = append(dropped, r.ReleaseID)
-			}
-		}
+		duplicate := *r
+		dropPlaceholders(&duplicate)
+		fillEmpty(match, &duplicate)
+		duplicates = append(duplicates, r.ReleaseID)
 	}
 
 	if err := s.repo.Update(ctx, match); err != nil {
 		return existing, err
 	}
-	return slices.DeleteFunc(existing, func(r model.Release) bool { return slices.Contains(dropped, r.ReleaseID) }), nil
+	return slices.DeleteFunc(existing, func(r model.Release) bool {
+		return slices.Contains(duplicates, r.ReleaseID) && s.repo.Delete(ctx, r.ReleaseID) == nil
+	}), nil
 }
 
-// findExisting returns the row matching release: same source URL, then same title track,
-// then a same-date row sharing album/title/track or lacking an album.
 func findExisting(existing []model.Release, release *model.Release) *model.Release {
-	byDate := func(match func(r *model.Release) bool) *model.Release {
+	sameSong := func(r *model.Release) bool {
+		return sameText(r.TitleTrack, release.TitleTrack) && (r.AlbumName == "" || release.AlbumName == "" || !otherPost(r, release))
+	}
+	for _, matchRule := range []func(r *model.Release) bool{
+		func(r *model.Release) bool { return r.SourceURL != "" && r.SourceURL == release.SourceURL },
+		func(r *model.Release) bool { return sameText(r.AlbumName, release.AlbumName) },
+		func(r *model.Release) bool { return sameText(r.Title, release.Title) },
+		func(r *model.Release) bool { return r.TitleTrack == release.TitleTrack && sameSong(r) },
+		sameSong,
+		func(r *model.Release) bool { return isDuplicateOf(r, release) || isDuplicateOf(release, r) },
+	} {
 		for i := range existing {
-			if r := &existing[i]; r.Date.Equal(release.Date) && match(r) {
+			if r := &existing[i]; r.Date.Equal(release.Date) && matchRule(r) {
 				return r
 			}
 		}
-		return nil
 	}
-	if release.SourceURL != "" {
-		if r := byDate(func(r *model.Release) bool { return r.SourceURL == release.SourceURL }); r != nil {
-			return r
-		}
-	}
-	if release.TitleTrack != "" && release.TitleTrack != "N/A" {
-		if r := byDate(func(r *model.Release) bool { return r.TitleTrack == release.TitleTrack }); r != nil {
-			return r
-		}
-	}
-	return byDate(func(r *model.Release) bool {
-		return strings.EqualFold(r.AlbumName, release.AlbumName) ||
-			strings.EqualFold(r.Title, release.Title) ||
-			(release.TitleTrack != "" && strings.EqualFold(r.TitleTrack, release.TitleTrack)) ||
-			r.AlbumName == "" || release.AlbumName == ""
-	})
+	return nil
 }
 
 func (s *ReleaseService) validateRelease(release *model.Release) error {
@@ -310,7 +234,8 @@ func (s *ReleaseService) ParseReleasesForMonth(ctx context.Context, monthName st
 	}
 	defer s.mu.Unlock()
 
-	month, year := resolveMonthYear(monthName)
+	month, yearNum := resolveMonth(monthName, time.Now())
+	year := strconv.Itoa(yearNum)
 	s.logger.Info("Starting to parse releases", slog.String("month", monthName))
 	return s.recordParse(s.parseReleases(ctx, s.scraper.ParseMonth(ctx, month, year), "month",
 		"failed to parse monthly page",
@@ -327,21 +252,6 @@ func (s *ReleaseService) ParseReleasesForYear(ctx context.Context, year string) 
 	return s.recordParse(s.parseReleases(ctx, s.scraper.ParseYear(ctx, year), "year",
 		"failed to parse year "+year,
 		[]any{slog.String("year", year)}))
-}
-
-// resolveMonthYear splits a "month-year" input and shifts to next year for past months without an explicit year.
-func resolveMonthYear(monthName string) (month, year string) {
-	if !strings.Contains(monthName, "-") {
-		if m := model.MonthNumber(monthName); m > 0 && m < int(time.Now().Month()) {
-			return monthName, strconv.Itoa(time.Now().Year() + 1)
-		}
-		return monthName, time.Now().Format("2006")
-	}
-	parts := strings.Split(monthName, "-")
-	if len(parts) == 2 {
-		return parts[0], parts[1]
-	}
-	return monthName, time.Now().Format("2006")
 }
 
 // parseReleases scrapes releases from the given iterator and upserts those with matched active artists.
@@ -418,11 +328,7 @@ func (s *ReleaseService) GetByArtist(ctx context.Context, artistName string) (Re
 		return ReleaseList{}, fmt.Errorf("failed to get releases for artist %s: %w", artistName, err)
 	}
 
-	list := ReleaseList{Title: "Artist releases for " + artistName}
-	for i := range releases {
-		list.Lines = append(list.Lines, newReleaseLine(&releases[i]))
-	}
-	return list, nil
+	return ReleaseList{Title: "Artist releases for " + artistName, Lines: releaseLines(releases)}, nil
 }
 
 var staticAliases = map[string]string{

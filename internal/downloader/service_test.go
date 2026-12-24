@@ -2,6 +2,8 @@ package downloader
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -62,13 +64,7 @@ func TestCheckFileSize(t *testing.T) {
 	require.Error(t, checkFileSize(largePath, 1024*1024), "expected error for file exceeding size limit")
 }
 
-func TestMustParsePair(t *testing.T) {
-	s, e := mustParsePair("00:10", "00:25.500")
-	require.Equal(t, float64(10000), s)
-	require.Equal(t, float64(25500), e)
-}
-
-func TestFriendlyError(t *testing.T) {
+func TestUserMessage(t *testing.T) {
 	cases := []struct {
 		name string
 		raw  string
@@ -95,36 +91,21 @@ func TestFriendlyError(t *testing.T) {
 			want: "Video is private or members-only. Cookies from an authorized account are required.",
 		},
 		{
-			name: "subtitle download failed though tracks exist",
-			raw:  "subtitles unavailable (en): failed to download subtitles: direct: invalid vtt content: ; yt-dlp fallback: Did not get any data blocks",
-			want: "Subtitles exist for this video, but YouTube failed to serve them. Please try again later.",
-		},
-		{
-			name: "no subtitle tracks in metadata",
-			raw:  "subtitles unavailable (en): no subtitles found for this video",
-			want: "This video has no subtitles.",
-		},
-		{
-			name: "no usable track",
-			raw:  "no usable subtitle track found",
-			want: "This video has no subtitles.",
-		},
-		{
 			name: "rate limited",
 			raw:  "yt-dlp fallback: HTTP Error 429: Too Many Requests",
 			want: "YouTube rate limit reached. Please try again later.",
 		},
-		{
-			name: "generic truncated",
-			raw:  strings.Repeat("x", 500),
-			want: "Error: " + strings.Repeat("x", 300) + "...",
-		},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			require.Equal(t, c.want, FriendlyError(c.raw))
+			err := fmt.Errorf("metadata extraction failed: %w", newYTDLPError(errors.New("exit status 1"), c.raw))
+			require.Equal(t, c.want, userMessage(err))
 		})
 	}
+
+	require.Equal(t, string(errNoSubtitles), userMessage(fmt.Errorf("subtitles unavailable (en): %w", errNoSubtitles)))
+	require.Equal(t, "Error: "+strings.Repeat("x", 300)+"...", userMessage(errors.New(strings.Repeat("x", 500))))
+	require.Equal(t, "Error: gemini: Too Many Requests", userMessage(errors.New("gemini: Too Many Requests")))
 }
 
 func TestGetEncodeOptions(t *testing.T) {
@@ -156,18 +137,18 @@ func TestOutputPathFor(t *testing.T) {
 		dataDir: "/tmp/workbench",
 	}
 
-	fullJob := &Job{
-		VideoID: "abc123XYZ",
-		Request: ClipRequest{
+	fullJob := &job{
+		videoID: "abc123XYZ",
+		req: ClipRequest{
 			URL:    "https://youtube.com/shorts/abc123XYZ",
 			Shorts: true,
 		},
 	}
 	require.Equal(t, "/tmp/workbench/abc123XYZ/abc123XYZ_full.mp4", svc.outputPathFor(fullJob))
 
-	clipJob := &Job{
-		VideoID: "abc123XYZ",
-		Request: ClipRequest{
+	clipJob := &job{
+		videoID: "abc123XYZ",
+		req: ClipRequest{
 			URL:   "https://youtube.com/shorts/abc123XYZ",
 			Start: "0:10",
 			End:   "0:30",

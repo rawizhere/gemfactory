@@ -15,6 +15,7 @@ type mockReleaseRepo struct {
 	updated       []*model.Release
 	deleted       []int
 	errByDateRage error
+	errUpdate     error
 	rangeStart    time.Time
 }
 
@@ -34,7 +35,7 @@ func (m *mockReleaseRepo) Create(ctx context.Context, release *model.Release) er
 
 func (m *mockReleaseRepo) Update(ctx context.Context, release *model.Release) error {
 	m.updated = append(m.updated, release)
-	return nil
+	return m.errUpdate
 }
 
 func (m *mockReleaseRepo) Delete(ctx context.Context, id int) error {
