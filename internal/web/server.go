@@ -17,7 +17,6 @@ import (
 	"gemfactory/internal/config"
 	"gemfactory/internal/downloader"
 	"gemfactory/internal/model"
-	"gemfactory/internal/scraper"
 	"gemfactory/internal/service"
 	"gemfactory/internal/settings"
 	"gemfactory/internal/storage"
@@ -36,7 +35,7 @@ type Deps struct {
 	Cookies    model.CookieRepository
 	Downloads  *downloader.Service
 	ReleaseSvc *service.ReleaseService
-	Scraper    *scraper.Fetcher
+	ArtistSvc  *service.ArtistService
 }
 
 // maxBodyBytes bounds a request body; the largest legitimate ones are cookies.txt and artist imports.
@@ -149,7 +148,7 @@ func (s *Server) createArtists(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	added, skipped, err := s.addArtists(r.Context(), map[model.Gender][]string{gender: req.Names})
+	added, skipped, err := s.ArtistSvc.Import(r.Context(), map[model.Gender][]string{gender: req.Names})
 	if err != nil {
 		s.fail(w, err)
 		return
@@ -176,45 +175,12 @@ func (s *Server) importArtistsJSON(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	added, skipped, err := s.addArtists(r.Context(), byGender)
+	added, skipped, err := s.ArtistSvc.Import(r.Context(), byGender)
 	if err != nil {
 		s.fail(w, err)
 		return
 	}
 	writeJSON(w, map[string]any{"added": added, "skipped": skipped, "total": added + len(skipped)})
-}
-
-// addArtists creates the given names, skipping blanks, duplicates and names that already exist (case-insensitive).
-func (s *Server) addArtists(ctx context.Context, byGender map[model.Gender][]string) (int, []string, error) {
-	existing, err := s.Artists.GetAll(ctx)
-	if err != nil {
-		return 0, nil, err
-	}
-	known := make(map[string]bool, len(existing))
-	for _, a := range existing {
-		known[strings.ToLower(a.Name)] = true
-	}
-
-	added, skipped, seen := 0, []string{}, map[string]bool{}
-	for gender, names := range byGender {
-		for _, raw := range names {
-			name := strings.TrimSpace(raw)
-			key := strings.ToLower(name)
-			if name == "" || seen[key] {
-				continue
-			}
-			seen[key] = true
-			if known[key] {
-				skipped = append(skipped, name)
-				continue
-			}
-			if err := s.Artists.Create(ctx, &model.Artist{Name: name, Gender: gender}); err != nil {
-				return added, skipped, err
-			}
-			added++
-		}
-	}
-	return added, skipped, nil
 }
 
 func (s *Server) runParser(w http.ResponseWriter, r *http.Request) {
@@ -366,46 +332,34 @@ func (s *Server) updateArtist(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	artist, err := s.Artists.GetByID(r.Context(), id)
-	if err != nil {
-		s.fail(w, err)
-		return
-	}
-	if artist == nil {
-		http.Error(w, "artist not found", http.StatusNotFound)
-		return
-	}
-
+	patch := service.ArtistPatch{IsActive: req.IsActive}
 	if req.Name != nil {
 		name := strings.TrimSpace(*req.Name)
 		if name == "" {
 			http.Error(w, "name cannot be empty", http.StatusBadRequest)
 			return
 		}
-		other, err := s.Artists.GetByName(r.Context(), name)
-		if err != nil {
-			s.fail(w, err)
-			return
-		}
-		if other != nil && other.ArtistID != artist.ArtistID {
-			http.Error(w, "artist "+other.Name+" already exists", http.StatusConflict)
-			return
-		}
-		artist.Name = name
-	}
-	if req.IsActive != nil {
-		artist.IsActive = *req.IsActive
+		patch.Name = &name
 	}
 	if req.Gender != nil {
 		gender, ok := parseGender(w, *req.Gender)
 		if !ok {
 			return
 		}
-		artist.Gender = gender
+		patch.Gender = &gender
 	}
 
-	if err := s.Artists.Update(r.Context(), artist); err != nil {
+	artist, err := s.ArtistSvc.Update(r.Context(), id, patch)
+	if errors.Is(err, service.ErrArtistExists) {
+		http.Error(w, err.Error(), http.StatusConflict)
+		return
+	}
+	if err != nil {
 		s.fail(w, err)
+		return
+	}
+	if artist == nil {
+		http.Error(w, "artist not found", http.StatusNotFound)
 		return
 	}
 	writeJSON(w, artist)

@@ -5,7 +5,6 @@ import (
 	"compress/zlib"
 	"encoding/json"
 	"strings"
-	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -13,49 +12,62 @@ import (
 	"gemfactory/internal/downloader"
 )
 
-func TestRenderStatusCard(t *testing.T) {
-	state := clipTaskState{
-		url:      "https://www.youtube.com/watch?v=Ta42YSMVePU",
-		title:    "Candy Pink Magic Hole Flip Phone (나 어떡해)",
-		hashtags: []string{"#Kpop", "#girlgroup", "#Starshiptv", "#starship", "#뮤비"},
-		interval: "1:05.7 – 1:25",
-		mode:     "Subtitles (ru)",
-		percent:  100,
-		done:     true,
-	}
-
-	got := renderStatusCard(state)
-	expected := "Done https://www.youtube.com/watch?v=Ta42YSMVePU\n\n" +
-		"Candy Pink Magic Hole Flip Phone (나 어떡해)\n" +
-		"<pre>#Kpop #girlgroup #Starshiptv #starship #뮤비</pre>\n" +
-		"<code>1:05.7 – 1:25</code> • Subtitles (ru)\n\n" +
-		"<code>[████████████████]</code> 100%"
-
-	require.Equal(t, expected, got, "renderStatusCard mismatch")
+var cardFixture = cardView{
+	req: downloader.ClipRequest{URL: "https://www.youtube.com/watch?v=Ta42YSMVePU", Start: "1:05.7", End: "1:25", SubsLang: "ru"},
+	state: downloader.JobState{
+		Title:    "Candy Pink Magic Hole Flip Phone (나 어떡해)",
+		Hashtags: []string{"#Kpop", "#girlgroup"},
+	},
 }
 
-func TestRenderStatusCardWorking(t *testing.T) {
-	state := clipTaskState{
-		url:        "https://www.youtube.com/watch?v=Ta42YSMVePU",
-		title:      "Candy Pink Magic Hole Flip Phone (나 어떡해)",
-		hashtags:   []string{"#Kpop", "#girlgroup"},
-		interval:   "1:05.7 – 1:25",
-		mode:       "Subtitles (ru)",
-		percent:    50,
-		stage:      "download",
-		statusLine: "<b>Download:</b> 50%",
-		done:       false,
-	}
-
-	got := renderStatusCard(state)
-	expected := "Working https://www.youtube.com/watch?v=Ta42YSMVePU\n\n" +
+func TestRenderStatusCard(t *testing.T) {
+	const head = " https://www.youtube.com/watch?v=Ta42YSMVePU\n\n" +
 		"Candy Pink Magic Hole Flip Phone (나 어떡해)\n" +
 		"<pre>#Kpop #girlgroup</pre>\n" +
-		"<code>1:05.7 – 1:25</code> • Subtitles (ru)\n\n" +
-		"<code>[████████░░░░░░░░]</code> 50%\n" +
-		"<b>Download:</b> 50%"
+		"<code>1:05.7 – 1:25</code> • Subtitles (ru)\n\n"
 
-	require.Equal(t, expected, got, "renderStatusCard working mismatch")
+	v := cardFixture
+	v.state.Stage = downloader.StageDownload
+	v.state.Progress = downloader.ProgressUpdate{Percent: 50}
+	require.Equal(t, "Working"+head+"<code>[████████░░░░░░░░]</code> 50%\n<b>Download:</b> 50%", renderStatusCard(v))
+
+	v.done = true
+	require.Equal(t, "Done"+head+"<code>[████████████████]</code> 100%", renderStatusCard(v))
+}
+
+func TestStatusLine(t *testing.T) {
+	progress := downloader.ProgressUpdate{Percent: 10, Speed: "2x", Size: "5 MB"}
+	cases := []struct {
+		req   downloader.ClipRequest
+		state downloader.JobState
+		want  string
+	}{
+		{downloader.ClipRequest{URL: "u"}, downloader.JobState{}, "Processing u..."},
+		{downloader.ClipRequest{}, downloader.JobState{Stage: downloader.StageQueued}, "Waiting for a free slot..."},
+		{downloader.ClipRequest{}, downloader.JobState{Stage: downloader.StageTranslate, Detail: "ru → <x>"}, "<b>Translating:</b> ru → &lt;x&gt;..."},
+		{downloader.ClipRequest{AudioOnly: true}, downloader.JobState{Stage: downloader.StageDownload}, "<b>Download:</b> Downloading audio..."},
+		{downloader.ClipRequest{}, downloader.JobState{Stage: downloader.StageDownload, Progress: progress}, "<b>Download:</b> 5 MB (2x)"},
+		{downloader.ClipRequest{SubsLang: "ru"}, downloader.JobState{Stage: downloader.StageReencode, Progress: progress}, "<b>Re-encoding:</b> Burning subtitles (ru • 2x)"},
+		{downloader.ClipRequest{}, downloader.JobState{Stage: downloader.StageUpload}, "<b>Upload:</b> Uploading to Telegram..."},
+		{downloader.ClipRequest{}, downloader.JobState{Stage: downloader.StageUpload, Progress: progress}, "<b>Upload:</b> 5 MB (2x)"},
+	}
+	for _, c := range cases {
+		require.Equal(t, c.want, statusLine(cardView{req: c.req, state: c.state}))
+	}
+}
+
+func TestProgressChatData(t *testing.T) {
+	v := cardFixture
+	require.JSONEq(t, `{"s":"Preparing","p":0,"d":"Initializing..."}`, progressChatData(v))
+	v.state.Stage, v.state.Detail = downloader.StageTranslate, "ru"
+	require.JSONEq(t, `{"s":"Translating","p":0,"d":"ru..."}`, progressChatData(v))
+}
+
+func TestWidgetRequest(t *testing.T) {
+	_, err := parseClipWidgetData("c|0|||0:20")
+	require.ErrorIs(t, err, errNeedTimes)
+	_, err = parseClipWidgetData("c|0||0:10|")
+	require.ErrorIs(t, err, errNeedTimes)
 }
 
 func TestFormatMode(t *testing.T) {
@@ -68,28 +80,6 @@ func TestFormatMode(t *testing.T) {
 	require.Equal(t, "Subtitles (ru, 720p)", formatMode(downloader.ClipRequest{SubsLang: "ru", Quality: "720p"}))
 	require.Equal(t, "Subtitles (ru, HQ)", formatMode(downloader.ClipRequest{SubsLang: "ru", HQ: true}))
 	require.Equal(t, "MP3", formatMode(downloader.ClipRequest{AudioOnly: true}))
-}
-
-// Status callbacks are invoked from several goroutines; run with -race.
-func TestClipCallbacksConcurrentUse(t *testing.T) {
-	h := &ClipHandlers{BaseHandler: &BaseHandler{}}
-	req := downloader.ClipRequest{URL: "https://youtu.be/X56FLo6qslE", Start: "0:01", End: "0:05"}
-	cbs := h.newCallbacks(1, -1, false, &downloader.ParsedCommand{}, req, 0)
-
-	var wg sync.WaitGroup
-	for i := 0; i < 4; i++ {
-		wg.Add(1)
-		go func(i int) {
-			defer wg.Done()
-			for j := 0; j < 50; j++ {
-				cbs.OnStage(downloader.StageDownload, "")
-				cbs.OnProgress(downloader.ProgressUpdate{Stage: downloader.StageDownload, Percent: j})
-				cbs.OnHashtags([]string{"#a"})
-				cbs.OnTranslation("p")
-			}
-		}(i)
-	}
-	wg.Wait()
 }
 
 func TestWidgetHTMLCompressedSize(t *testing.T) {
@@ -111,33 +101,17 @@ func TestWidgetHTMLCompressedSize(t *testing.T) {
 }
 
 func TestParseClipWidgetData(t *testing.T) {
-	t.Run("valid clip with timestamps and subs", func(t *testing.T) {
-		spec, err := parseClipWidgetData("c|1|ru|00:10|00:35")
-		require.NoError(t, err)
-		require.False(t, spec.gif)
-		require.False(t, spec.audioOnly)
-		require.True(t, spec.hq)
-		require.Equal(t, "ru", spec.subsLang)
-		require.Equal(t, []downloader.TimeInterval{{Start: "00:10", End: "00:35"}}, spec.intervals)
-	})
-
-	t.Run("valid gif and mp3 without timestamps", func(t *testing.T) {
-		spec, err := parseClipWidgetData("c|0|||")
-		require.NoError(t, err)
-		require.False(t, spec.gif)
-		require.False(t, spec.audioOnly)
-		require.Equal(t, []downloader.TimeInterval{{Start: "", End: ""}}, spec.intervals)
-
-		spec, err = parseClipWidgetData("g|0|none||")
-		require.NoError(t, err)
-		require.True(t, spec.gif)
-		require.Empty(t, spec.subsLang)
-		require.Equal(t, []downloader.TimeInterval{{Start: "", End: ""}}, spec.intervals)
-
-		spec, err = parseClipWidgetData("a|0||1:05.5|2:10")
-		require.NoError(t, err)
-		require.True(t, spec.audioOnly)
-		require.Equal(t, []downloader.TimeInterval{{Start: "1:05.5", End: "2:10"}}, spec.intervals)
+	t.Run("accepts valid payloads", func(t *testing.T) {
+		for in, want := range map[string]downloader.ClipRequest{
+			"c|1|ru|00:10|00:35": {HQ: true, SubsLang: "ru", Start: "00:10", End: "00:35"},
+			"c|0|||":             {},
+			"g|0|none||":         {GIF: true},
+			"a|0|ru|1:05.5|2:10": {AudioOnly: true, Start: "1:05.5", End: "2:10"},
+		} {
+			req, err := parseClipWidgetData(in)
+			require.NoError(t, err, in)
+			require.Equal(t, want, req, in)
+		}
 	})
 
 	t.Run("rejects invalid payloads", func(t *testing.T) {

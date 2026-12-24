@@ -3,6 +3,7 @@ package downloader
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -63,6 +64,25 @@ func fallbackHost(u *url.URL, prefix, cdn, suffix string) string {
 	return prefix + cdn + suffix
 }
 
+// eachFormat calls f for every part of an info dict that carries a format URL.
+func eachFormat(doc map[string]any, f func(format map[string]any, u *url.URL)) {
+	visit := func(m map[string]any) {
+		rawURL, _ := m["url"].(string)
+		if u, err := url.Parse(rawURL); err == nil && rawURL != "" {
+			f(m, u)
+		}
+	}
+	visit(doc)
+	for _, key := range []string{"formats", "requested_formats"} {
+		list, _ := doc[key].([]any)
+		for _, item := range list {
+			if m, ok := item.(map[string]any); ok {
+				visit(m)
+			}
+		}
+	}
+}
+
 // extractFallbackCDNs collects alternative CDN names from the "mn" query parameter of googlevideo format URLs.
 func extractFallbackCDNs(rawJSON []byte) []cdnCandidate {
 	var doc map[string]any
@@ -73,22 +93,14 @@ func extractFallbackCDNs(rawJSON []byte) []cdnCandidate {
 	var out []cdnCandidate
 	seen := make(map[string]struct{})
 
-	collectFromURL := func(rawURL string) {
-		u, err := url.Parse(rawURL)
-		if err != nil {
-			return
-		}
+	eachFormat(doc, func(_ map[string]any, u *url.URL) {
 		prefix, primary, suffix, ok := parseGooglevideoHost(u.Hostname())
 		if !ok {
 			return
 		}
-		mn := u.Query().Get("mn")
-		if mn == "" {
-			return
-		}
-		for part := range strings.SplitSeq(mn, ",") {
+		for part := range strings.SplitSeq(u.Query().Get("mn"), ",") {
 			cdn := strings.TrimSpace(part)
-			if cdn == "" || cdn == primary || !strings.HasPrefix(cdn, "sn-") {
+			if cdn == primary || !strings.HasPrefix(cdn, "sn-") {
 				continue
 			}
 			if _, exists := seen[cdn]; exists {
@@ -100,26 +112,7 @@ func extractFallbackCDNs(rawJSON []byte) []cdnCandidate {
 				probeURL: "https://" + fallbackHost(u, prefix, cdn, suffix) + "/generate_204",
 			})
 		}
-	}
-
-	if rawURL, ok := doc["url"].(string); ok {
-		collectFromURL(rawURL)
-	}
-	for _, key := range []string{"formats", "requested_formats"} {
-		list, ok := doc[key].([]any)
-		if !ok {
-			continue
-		}
-		for _, item := range list {
-			m, ok := item.(map[string]any)
-			if !ok {
-				continue
-			}
-			if rawURL, ok := m["url"].(string); ok {
-				collectFromURL(rawURL)
-			}
-		}
-	}
+	})
 	return out
 }
 
@@ -131,45 +124,15 @@ func rewriteInfoJSONCDN(rawJSON []byte, targetCDN string) ([]byte, int, error) {
 	}
 
 	replaced := 0
-	rewriteURL := func(rawURL string) string {
-		u, err := url.Parse(rawURL)
-		if err != nil {
-			return rawURL
-		}
+	eachFormat(doc, func(format map[string]any, u *url.URL) {
 		prefix, primary, suffix, ok := parseGooglevideoHost(u.Hostname())
-		if !ok || primary == targetCDN {
-			return rawURL
-		}
-		mn := u.Query().Get("mn")
-		if mn == "" {
-			return rawURL
-		}
-		if !slices.Contains(strings.Split(mn, ","), targetCDN) {
-			return rawURL
+		if !ok || primary == targetCDN || !slices.Contains(strings.Split(u.Query().Get("mn"), ","), targetCDN) {
+			return
 		}
 		u.Host = fallbackHost(u, prefix, targetCDN, suffix)
+		format["url"] = u.String()
 		replaced++
-		return u.String()
-	}
-
-	if rawURL, ok := doc["url"].(string); ok {
-		doc["url"] = rewriteURL(rawURL)
-	}
-	for _, key := range []string{"formats", "requested_formats"} {
-		list, ok := doc[key].([]any)
-		if !ok {
-			continue
-		}
-		for _, item := range list {
-			m, ok := item.(map[string]any)
-			if !ok {
-				continue
-			}
-			if rawURL, ok := m["url"].(string); ok {
-				m["url"] = rewriteURL(rawURL)
-			}
-		}
-	}
+	})
 
 	encoded, err := json.Marshal(doc)
 	if err != nil {
@@ -195,24 +158,22 @@ func probeCDNHost(ctx context.Context, probeURL string) bool {
 	return resp.StatusCode < 500
 }
 
-func (s *Service) fetchInfoJSON(ctx context.Context, o dlOpts) ([]byte, error) {
-	bin, err := YTDLPBinary()
-	if err != nil {
-		return nil, err
+// videoInfo returns the info dict to pick a CDN from; cached means it came from the saved info.json.
+func (y *ytdlp) videoInfo(ctx context.Context, o dlOpts) (data []byte, cached bool, err error) {
+	if o.infoPath != "" {
+		if data, err := os.ReadFile(o.infoPath); err == nil {
+			return data, true, nil
+		}
 	}
-	args := append(s.baseYTDLPArgs(ctx, o.cookie), "-J")
+	var extra []string
 	if o.fallback {
-		args = append(args, fallbackFetchArgs()...)
+		extra = fallbackFetchArgs()
 	}
-	args = append(args, "--", o.req.URL)
-	out, err := command(ctx, bin, args...).Output()
-	if err != nil {
-		return nil, fmt.Errorf("yt-dlp -J failed: %w", err)
-	}
-	return out, nil
+	data, err = y.infoJSON(ctx, o.req.URL, o.cookie, extra...)
+	return data, false, err
 }
 
-func (s *Service) downloadWithInfoJSON(ctx context.Context, o dlOpts, data []byte) error {
+func (y *ytdlp) downloadWithInfoJSON(ctx context.Context, o dlOpts, data []byte) error {
 	tmpFile, err := os.CreateTemp("", "gemfactory-info-*.json")
 	if err != nil {
 		return err
@@ -228,16 +189,15 @@ func (s *Service) downloadWithInfoJSON(ctx context.Context, o dlOpts, data []byt
 		return err
 	}
 
-	fbOpts := o
-	fbOpts.infoJSONPath = tmpPath
-	return s.downloadOnce(ctx, fbOpts)
+	o.loadInfo = tmpPath
+	return y.downloadOnce(ctx, o)
 }
 
-func (s *Service) tryFallbackCDNs(ctx context.Context, o dlOpts, rawJSON []byte, candidates []cdnCandidate) error {
+func (y *ytdlp) tryFallbackCDNs(ctx context.Context, o dlOpts, rawJSON []byte, candidates []cdnCandidate) error {
 	var lastErr error
 	for _, c := range candidates {
 		if !probeCDNHost(ctx, c.probeURL) {
-			s.logger.Info("fallback CDN unreachable, skipping", slog.String("cdn", c.cdn), slog.String("probe_url", c.probeURL))
+			y.logger.Info("fallback CDN unreachable, skipping", slog.String("cdn", c.cdn), slog.String("probe_url", c.probeURL))
 			continue
 		}
 
@@ -246,12 +206,12 @@ func (s *Service) tryFallbackCDNs(ctx context.Context, o dlOpts, rawJSON []byte,
 			continue
 		}
 
-		s.logger.Info("downloading with alternative CDN",
+		y.logger.Info("downloading with alternative CDN",
 			slog.String("url", o.req.URL),
 			slog.String("cdn", c.cdn),
 			slog.Int("rewritten_urls", n))
 
-		if dlErr := s.downloadWithInfoJSON(ctx, o, rewritten); dlErr == nil {
+		if dlErr := y.downloadWithInfoJSON(ctx, o, rewritten); dlErr == nil {
 			return nil
 		} else {
 			lastErr = dlErr
@@ -263,44 +223,49 @@ func (s *Service) tryFallbackCDNs(ctx context.Context, o dlOpts, rawJSON []byte,
 	return fmt.Errorf("no reachable fallback CDNs")
 }
 
-func (s *Service) downloadFallbackFirst(ctx context.Context, o dlOpts) error {
-	rawJSON, err := s.fetchInfoJSON(ctx, o)
+func (y *ytdlp) downloadFallbackFirst(ctx context.Context, o dlOpts) error {
+	rawJSON, cached, err := y.videoInfo(ctx, o)
 	if err != nil {
-		s.logger.Warn("failed to fetch info json for CDN selection, falling back to direct download", slog.Any("error", err))
-		return s.downloadOnce(ctx, o)
+		y.logger.Warn("failed to fetch info json for CDN selection, falling back to direct download", slog.Any("error", err))
+		return y.downloadOnce(ctx, o)
 	}
 
 	candidates := extractFallbackCDNs(rawJSON)
 	if len(candidates) > 0 {
-		if fbErr := s.tryFallbackCDNs(ctx, o, rawJSON, candidates); fbErr == nil {
+		if fbErr := y.tryFallbackCDNs(ctx, o, rawJSON, candidates); fbErr == nil {
 			return nil
 		} else {
-			s.logger.Warn("alternative CDNs failed, trying primary CDN last",
+			y.logger.Warn("alternative CDNs failed, trying primary CDN last",
 				slog.String("url", o.req.URL),
 				slog.Any("error", fbErr))
 		}
 	}
-	return s.downloadWithInfoJSON(ctx, o, rawJSON)
+	err = y.downloadWithInfoJSON(ctx, o, rawJSON)
+	if err != nil && cached && ctx.Err() == nil && !errors.Is(err, errIncompleteStream) {
+		y.logger.Warn("download from the saved info json failed, asking YouTube again", slog.String("url", o.req.URL), slog.Any("error", err))
+		return y.downloadOnce(ctx, o)
+	}
+	return err
 }
 
-func (s *Service) downloadWithFallbackCDN(ctx context.Context, o dlOpts, origErr error) error {
-	s.logger.Warn("googlevideo download timed out, trying fallback CDN",
+func (y *ytdlp) downloadWithFallbackCDN(ctx context.Context, o dlOpts, origErr error) error {
+	y.logger.Warn("googlevideo download timed out, trying fallback CDN",
 		slog.String("url", o.req.URL),
 		slog.Any("error", origErr))
 
-	rawJSON, err := s.fetchInfoJSON(ctx, o)
+	rawJSON, cached, err := y.videoInfo(ctx, o)
 	if err != nil {
-		s.logger.Warn("failed to fetch info json for CDN fallback", slog.Any("error", err))
+		y.logger.Warn("failed to fetch info json for CDN fallback", slog.Any("error", err))
 		return origErr
 	}
 
-	candidates := extractFallbackCDNs(rawJSON)
-	if len(candidates) == 0 {
-		return origErr
+	err = origErr
+	if candidates := extractFallbackCDNs(rawJSON); len(candidates) > 0 {
+		err = y.tryFallbackCDNs(ctx, o, rawJSON, candidates)
 	}
-
-	if err := s.tryFallbackCDNs(ctx, o, rawJSON, candidates); err != nil {
-		return err
+	if err != nil && cached && ctx.Err() == nil && !errors.Is(err, errIncompleteStream) {
+		o.infoPath = "" // the saved URLs may have expired, so ask YouTube for new ones
+		return y.downloadWithFallbackCDN(ctx, o, origErr)
 	}
-	return nil
+	return err
 }

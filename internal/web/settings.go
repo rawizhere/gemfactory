@@ -6,25 +6,9 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
-	"strconv"
 
-	"gemfactory/internal/scraper"
 	"gemfactory/internal/settings"
 )
-
-// applySetting runs the runtime side effect of a changed setting, if it has one.
-func (s *Server) applySetting(k settings.Key, v string) {
-	switch k.Name {
-	case settings.DownloadConcurrency.Name:
-		if n, err := strconv.Atoi(v); err == nil && s.Downloads != nil {
-			s.Downloads.SetConcurrency(n)
-		}
-	case settings.ScraperUserAgents.Name:
-		if uas := scraper.ParseUserAgents(v); len(uas) > 0 && s.Scraper != nil {
-			s.Scraper.SetUserAgents(uas)
-		}
-	}
-}
 
 // GET /api/settings — effective values with source info plus read-only system info.
 func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
@@ -36,6 +20,8 @@ func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
 		Source  string `json:"source"`
 		Masked  bool   `json:"masked"`
 		Default string `json:"default"`
+		*settings.Range
+		Options []string `json:"options,omitempty"`
 	}
 	out := make([]entry, 0, 24)
 	for _, k := range settings.Editable {
@@ -43,7 +29,7 @@ func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
 		if k.Masked {
 			value = maskKey(value)
 		}
-		out = append(out, entry{Key: k.Name, Value: value, Source: source, Masked: k.Masked, Default: k.Def})
+		out = append(out, entry{Key: k.Name, Value: value, Source: source, Masked: k.Masked, Default: k.Def, Range: k.Range, Options: k.Options})
 	}
 
 	system := []map[string]string{}
@@ -99,11 +85,6 @@ func (s *Server) updateSettings(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	for _, u := range updates {
-		// Resolve again so a cleared value applies the env/default it falls back to.
-		s.applySetting(u.key, s.Settings.Value(ctx, u.key))
-	}
-
 	s.logger.Info("Settings updated", slog.Int("count", len(updates)))
 	writeJSON(w, map[string]any{"status": "ok"})
 }

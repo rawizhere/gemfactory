@@ -92,13 +92,24 @@ func privateMessage(text string) *telego.Message {
 	return &telego.Message{MessageID: 5, Text: text, Chat: telego.Chat{ID: 1, Type: telego.ChatTypePrivate}}
 }
 
-func TestOnErrorEscapesHTML(t *testing.T) {
+func TestCardFailEscapesHTML(t *testing.T) {
 	base, api := newTestBase(t, memConfig{})
-	h := NewClipHandlers(base, nil, nil)
-	req := downloader.ClipRequest{URL: "https://youtu.be/X56FLo6qslE"}
-
-	h.newCallbacks(1, 7, false, &downloader.ParsedCommand{}, req, 0).OnError("yt-dlp: <none> & more")
+	card := &clipCard{h: NewClipHandlers(base, nil, nil), chatID: 1, statusID: 7}
+	card.Fail("yt-dlp: <none> & more")
 	require.Equal(t, []string{"yt-dlp: &lt;none&gt; &amp; more"}, api.sent())
+}
+
+func TestCardEditsOnlyWhenTextChanges(t *testing.T) {
+	base, api := newTestBase(t, memConfig{})
+	req := downloader.ClipRequest{URL: "https://youtu.be/X56FLo6qslE", Start: "0:01", End: "0:05"}
+	card := NewClipHandlers(base, nil, nil).newCard(context.Background(), 1, req, 5)
+	require.Equal(t, 7, card.statusID)
+
+	state := downloader.JobState{Stage: downloader.StageMetadata, Title: "Song"}
+	card.Update(state)
+	card.Update(state)
+	require.Len(t, api.sent(), 2, "the card itself and one edit")
+	require.Contains(t, api.sent()[1], "Song")
 }
 
 func TestMaxIntervalsPerMessage(t *testing.T) {
@@ -170,7 +181,7 @@ func TestOnlyPlainXLinkTranslatesCaption(t *testing.T) {
 			require.NoError(t, os.WriteFile(filepath.Join(post, "tw_42_1.jpg"), []byte("img"), 0644))
 			require.NoError(t, os.WriteFile(filepath.Join(post, "tw_42_post.json"),
 				[]byte(`{"title":"원문","caption":"<b>원문</b>","tweet_text":"원문","items":[{"name":"tw_42_1.jpg"}]}`), 0644))
-			h := NewClipHandlers(base, downloader.NewService(nil, base.Services.Settings, dir, 1, base.Logger), nil)
+			h := NewClipHandlers(base, downloader.NewService(nil, base.Services.Settings, dir, base.Logger), nil)
 
 			switch msg := privateMessage(text); {
 			case strings.HasPrefix(text, "/subs"):

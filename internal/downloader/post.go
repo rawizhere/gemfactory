@@ -1,9 +1,9 @@
 package downloader
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"html"
 	"io"
@@ -58,70 +58,55 @@ type postManifest struct {
 	} `json:"items"`
 }
 
-// isPostJob routes whole-post requests to runPost; intervals and /mp3 keep the regular yt-dlp path.
+// isPostJob routes whole-post requests to producePost; intervals and /mp3 keep the regular yt-dlp path.
 func isPostJob(req ClipRequest) bool {
-	return IsPostURL(req.URL) && !req.AudioOnly && req.Start == "" && req.End == ""
+	return IsPostURL(req.URL) && !req.AudioOnly && req.Full()
 }
 
-func (s *Service) runPost(ctx context.Context, job *Job) {
-	if media, caption, ok := s.preparePost(ctx, job); ok {
-		s.finishPost(job, media, caption)
-	}
-}
-
-func (s *Service) preparePost(ctx context.Context, job *Job) (media []PostMedia, caption string, ok bool) {
-	unlock := s.lockPostFiles(job.VideoID)
+func (s *Service) producePost(ctx context.Context, j *job) (Result, error) {
+	unlock := s.lockPostFiles(j.videoID)
 	defer unlock()
 
-	dir := s.workbenchDir(job.VideoID)
-	manifestPath := filepath.Join(dir, job.VideoID+"_post.json")
-	isTweet := tweetID(job.Request.URL) != ""
+	dir := s.workbenchDir(j.videoID)
+	manifestPath := filepath.Join(dir, j.videoID+"_post.json")
+	isTweet := tweetID(j.req.URL) != ""
 	m, media := readPostManifest(manifestPath)
 	if m != nil && (!isTweet || !m.predatesTweetText()) {
-		s.logger.Info("post cache hit", slog.String("job", job.ID))
-		s.reportStage(job, StageMetadata, m.Title)
-		if cbs := s.callbacksOf(job); cbs != nil && cbs.OnHashtags != nil && len(m.Tags) > 0 {
-			cbs.OnHashtags(m.Tags)
-		}
-		return media, s.captionInRequestedLang(ctx, job, manifestPath, m), true
+		s.logger.Info("post cache hit", slog.String("job", j.id))
+		s.update(j, func(st *JobState) { st.Title, st.Hashtags = m.Title, m.Tags })
+		return s.postResult(ctx, j, manifestPath, m, media), nil
 	}
 
-	s.setStatus(job, StatusDownloading)
-	s.reportStage(job, StageMetadata, "")
+	s.setStage(j, StageMetadata, "")
 
-	cookieFile, cleanup, err := s.prepareCookieFile(ctx, cookieDomainFor(job.Request.URL))
+	cookieFile, cleanup, err := s.prepareCookieFile(ctx, cookieDomainFor(j.req.URL))
 	if err == nil {
 		defer cleanup()
 	}
 
-	src, err := s.fetchPostSource(ctx, job.Request.URL, cookieFile)
+	src, err := s.fetchPostSource(ctx, j.req.URL, cookieFile)
 	if err != nil {
-		s.fail(job, "post lookup failed: "+err.Error())
-		return nil, "", false
+		return Result{}, fmt.Errorf("post lookup failed: %w", err)
 	}
 	if len(src.items) == 0 {
-		s.fail(job, "post has no photos or videos")
-		return nil, "", false
+		return Result{}, errors.New("post has no photos or videos")
 	}
 
 	meta := &SourceMeta{Description: src.text, Tags: textHashtags(src.text)}
 	// Title is the first text line; setting it lets hashtags() skip tags already shown there.
 	meta.Title = DisplayTitle(meta)
 	title := meta.Title
-	s.reportStage(job, StageMetadata, title)
-	if cbs := s.callbacksOf(job); cbs != nil && cbs.OnHashtags != nil {
-		cbs.OnHashtags(AllHashtags(meta))
-	}
+	s.update(j, func(st *JobState) { st.Title, st.Hashtags = title, AllHashtags(meta) })
 
-	s.reportStage(job, StageDownload, "")
+	s.setStage(j, StageDownload, "")
 	limit := s.telegramFileLimitBytes(ctx)
 	media = make([]PostMedia, 0, len(src.items))
 	for i, it := range src.items {
-		base := filepath.Join(dir, fmt.Sprintf("%s_%d", job.VideoID, i+1))
+		base := filepath.Join(dir, fmt.Sprintf("%s_%d", j.videoID, i+1))
 		var p string
 		switch {
 		case it.info != nil:
-			p, err = s.downloadInfoJSON(ctx, it.info, base, cookieFile)
+			p, err = s.ytdlp.downloadPostVideo(ctx, it.info, base, cookieFile)
 		case it.video:
 			p = base + ".mp4"
 			err = downloadHTTP(ctx, it.url, p)
@@ -130,24 +115,21 @@ func (s *Service) preparePost(ctx context.Context, job *Job) (media []PostMedia,
 			err = downloadHTTP(ctx, it.url, p)
 		}
 		if err != nil {
-			s.fail(job, fmt.Sprintf("download failed (item %d/%d): %s", i+1, len(src.items), err))
-			return nil, "", false
+			return Result{}, fmt.Errorf("download failed (item %d/%d): %w", i+1, len(src.items), err)
 		}
 		if it.video {
 			// Same output contract as TikTok/Shorts: H.264/AAC mp4 within the size budget.
-			s.setStatus(job, StatusProcessing)
-			s.reportStage(job, StageReencode, "")
+			s.setStage(j, StageReencode, "")
 			if p, err = s.ReencodeWithSubs(ctx, p, "", false, 0, nil); err != nil {
-				s.fail(job, "re-encode failed: "+err.Error())
-				return nil, "", false
+				return Result{}, fmt.Errorf("re-encode failed: %w", err)
 			}
 			if err := checkFileSize(p, limit); err != nil {
-				s.fail(job, err.Error())
-				return nil, "", false
+				return Result{}, err
 			}
+			s.setStage(j, StageDownload, "")
 		}
 		media = append(media, PostMedia{Path: p, Video: it.video})
-		s.reportProgress(job, ProgressUpdate{Stage: StageDownload, Percent: (i + 1) * 100 / len(src.items)})
+		s.reportProgress(j, ProgressUpdate{Percent: (i + 1) * 100 / len(src.items)})
 	}
 
 	m = newPostManifest(title, AllHashtags(meta), FormatCaption(title, CaptionHashtags(meta)), media)
@@ -155,10 +137,10 @@ func (s *Service) preparePost(ctx context.Context, job *Job) (media []PostMedia,
 		m.TweetText, m.Caption = src.text, formatPostCaption(src.text)
 	}
 	m.save(manifestPath)
-	s.logger.Info("post ready", slog.String("job", job.ID), slog.Int("items", len(media)))
-	return media, s.captionInRequestedLang(ctx, job, manifestPath, m), true
+	return s.postResult(ctx, j, manifestPath, m, media), nil
 }
 
+// lockPostFiles keeps two jobs for one post, each with its own caption language, from writing the same files.
 func (s *Service) lockPostFiles(videoID string) (unlock func()) {
 	s.mu.Lock()
 	files := s.postFileLocks[videoID]
@@ -174,39 +156,36 @@ func (s *Service) lockPostFiles(videoID string) (unlock func()) {
 
 const captionTranslateTimeout = 30 * time.Second
 
-var translatePost = translate.Post
-
-func (s *Service) captionInRequestedLang(ctx context.Context, job *Job, manifestPath string, m *postManifest) string {
-	lang := job.Request.CaptionLang
+// postResult is the finished post with its caption in the requested language, or the original one if translation fails.
+func (s *Service) postResult(ctx context.Context, j *job, manifestPath string, m *postManifest, media []PostMedia) Result {
+	res := Result{Media: media, Caption: m.Caption, Post: true}
+	lang := j.req.CaptionLang
 	if lang == "" || m.TweetText == "" {
-		return m.Caption
+		return res
 	}
 	if text := m.TranslationsByLang[lang]; text != "" {
-		return formatPostCaption(text)
+		res.Caption = formatPostCaption(text)
+		return res
 	}
 
-	s.reportStage(job, StageTranslate, lang)
+	s.setStage(j, StageTranslate, lang)
 	ctx, cancel := context.WithTimeout(ctx, captionTranslateTimeout)
 	defer cancel()
 	cfg := translate.ResolveConfig(ctx, s.cfg)
-	text, err := translatePost(ctx, cfg, m.TweetText, lang)
-	cbs := s.callbacksOf(job)
+	text, err := s.translatePost(ctx, cfg, m.TweetText, lang)
 	if err != nil {
-		s.logger.Warn("caption translation failed, keeping the original", slog.String("job", job.ID), slog.Any("error", err))
-		if cbs != nil && cbs.OnTranslationFailed != nil {
-			cbs.OnTranslationFailed()
-		}
-		return m.Caption
+		s.logger.Warn("caption translation failed, keeping the original", slog.String("job", j.id), slog.Any("error", err))
+		res.TranslationFailed = true
+		return res
 	}
-	if cbs != nil && cbs.OnTranslation != nil {
-		cbs.OnTranslation("gemini/" + cfg.Model)
-	}
+	s.update(j, func(st *JobState) { st.Translation = "gemini/" + cfg.Model })
 	if m.TranslationsByLang == nil {
 		m.TranslationsByLang = map[string]string{}
 	}
 	m.TranslationsByLang[lang] = text
 	m.save(manifestPath)
-	return formatPostCaption(text)
+	res.Caption = formatPostCaption(text)
+	return res
 }
 
 // Telegram counts the limit after entity parsing: https://core.telegram.org/bots/api#sendvideo
@@ -237,19 +216,6 @@ func truncateUTF16WithEllipsis(s string, limit int) string {
 		}
 	}
 	return s
-}
-
-func (s *Service) finishPost(job *Job, media []PostMedia, caption string) {
-	s.markDone(job, media[0].Path, caption)
-	cbs := s.callbacksOf(job)
-	s.reportStage(job, StageUpload, "")
-	switch {
-	case cbs == nil:
-	case cbs.OnPostDone != nil:
-		cbs.OnPostDone(media, caption)
-	case cbs.OnDone != nil:
-		cbs.OnDone(media[0].Path, caption)
-	}
 }
 
 func readPostManifest(p string) (*postManifest, []PostMedia) {
@@ -291,19 +257,6 @@ func (m *postManifest) predatesTweetText() bool {
 func (m *postManifest) save(p string) {
 	if data, err := json.Marshal(m); err == nil {
 		_ = os.WriteFile(p, data, 0644)
-	}
-}
-
-func cookieDomainFor(raw string) string {
-	switch {
-	case instagramShortcode(raw) != "":
-		return "instagram.com"
-	case tweetID(raw) != "":
-		return "x.com"
-	case IsTikTokURL(raw):
-		return "tiktok.com"
-	default:
-		return "youtube.com"
 	}
 }
 
@@ -354,23 +307,13 @@ type tweetMedia struct {
 
 // fetchTweet reads the X API response that yt-dlp saves with --write-pages: its own output drops photos.
 func (s *Service) fetchTweet(ctx context.Context, id, rawURL, cookieFile string) (*postSource, error) {
-	bin, err := YTDLPBinary()
-	if err != nil {
-		return nil, err
-	}
 	dir, err := os.MkdirTemp("", "gemfactory-tweet-*")
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = os.RemoveAll(dir) }()
 
-	// Without --use-extractors yt-dlp would also follow links found in the post.
-	args := append(s.baseYTDLPArgs(ctx, cookieFile), "--ignore-no-formats-error", "--write-pages", "--use-extractors", "twitter", "-J", "--", rawURL)
-	cmd := command(ctx, bin, args...)
-	cmd.Dir = dir
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	_, runErr := cmd.Output()
+	runErr := s.ytdlp.savePages(ctx, rawURL, dir, cookieFile)
 
 	// yt-dlp exits with an error for posts without video, yet the response is already saved.
 	dumps, _ := filepath.Glob(filepath.Join(dir, "*.dump"))
@@ -384,7 +327,7 @@ func (s *Service) fetchTweet(ctx context.Context, id, rawURL, cookieFile string)
 		}
 	}
 	if runErr != nil {
-		return nil, fmt.Errorf("yt-dlp: %w: %s", runErr, truncate(stderr.String(), 2000))
+		return nil, runErr
 	}
 	return nil, fmt.Errorf("no data from X: the post is deleted or hidden")
 }
@@ -471,17 +414,9 @@ type igEntry struct {
 // fetchInstagramPost lists post media via yt-dlp, which handles IG's anonymous API; photo entries
 // carry no formats, so their full-size image is the best (last) thumbnail.
 func (s *Service) fetchInstagramPost(ctx context.Context, rawURL, cookieFile string) (*postSource, error) {
-	bin, err := YTDLPBinary()
+	out, err := s.ytdlp.infoJSON(ctx, rawURL, cookieFile, "--ignore-no-formats-error")
 	if err != nil {
 		return nil, err
-	}
-	args := append(s.baseYTDLPArgs(ctx, cookieFile), "--ignore-no-formats-error", "-J", "--", rawURL)
-	cmd := command(ctx, bin, args...)
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	out, err := cmd.Output()
-	if err != nil {
-		return nil, fmt.Errorf("yt-dlp: %w: %s", err, truncate(stderr.String(), 2000))
 	}
 
 	var info igInfo
@@ -507,28 +442,6 @@ func (s *Service) fetchInstagramPost(ctx context.Context, rawURL, cookieFile str
 		}
 	}
 	return src, nil
-}
-
-// downloadInfoJSON downloads a video from an already extracted info dict, skipping a second IG API round trip.
-func (s *Service) downloadInfoJSON(ctx context.Context, info json.RawMessage, base, cookieFile string) (string, error) {
-	bin, err := YTDLPBinary()
-	if err != nil {
-		return "", err
-	}
-	infoPath := base + ".info.json"
-	if err := os.WriteFile(infoPath, info, 0644); err != nil {
-		return "", err
-	}
-	args := append(s.baseYTDLPArgs(ctx, cookieFile),
-		"-f", formatSelector("", false, true, false, false),
-		"--merge-output-format", "mp4",
-		"--load-info-json", infoPath,
-		"-o", base+".%(ext)s",
-	)
-	if out, err := command(ctx, bin, args...).CombinedOutput(); err != nil {
-		return "", fmt.Errorf("yt-dlp: %w: %s", err, truncate(string(out), 2000))
-	}
-	return base + ".mp4", nil
 }
 
 // httpClient is shared by every downloader HTTP call; the 3-minute cap bounds media downloads,

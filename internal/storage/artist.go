@@ -32,10 +32,6 @@ func (r *ArtistRepository) GetAll(ctx context.Context) ([]model.Artist, error) {
 	return artists, nil
 }
 
-func (r *ArtistRepository) GetByName(ctx context.Context, name string) (*model.Artist, error) {
-	return one(ctx, r.db.NewSelect().Where("LOWER(name) = LOWER(?)", name), new(model.Artist), "artist by name")
-}
-
 func (r *ArtistRepository) GetActive(ctx context.Context) ([]model.Artist, error) {
 	var artists []model.Artist
 	err := r.db.NewSelect().
@@ -47,18 +43,6 @@ func (r *ArtistRepository) GetActive(ctx context.Context) ([]model.Artist, error
 		return nil, fmt.Errorf("failed to query active artists: %w", err)
 	}
 	return artists, nil
-}
-
-func (r *ArtistRepository) Create(ctx context.Context, artist *model.Artist) error {
-	_, err := r.db.NewInsert().
-		Model(artist).
-		Exec(ctx)
-
-	if err != nil {
-		return fmt.Errorf("failed to create artist: %w", err)
-	}
-
-	return nil
 }
 
 func (r *ArtistRepository) Update(ctx context.Context, artist *model.Artist) error {

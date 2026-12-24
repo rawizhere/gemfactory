@@ -57,7 +57,7 @@ func TestCacheHitRequiresVideoFile(t *testing.T) {
 
 func newTestService(t *testing.T) *Service {
 	t.Helper()
-	return NewService(nil, nil, t.TempDir(), 1, slog.New(slog.DiscardHandler))
+	return NewService(nil, nil, t.TempDir(), slog.New(slog.DiscardHandler))
 }
 
 func TestCleanupOnceRemovesOldArtifactsOnly(t *testing.T) {
@@ -97,11 +97,11 @@ func TestSubmitAcceptsOverlongIntervals(t *testing.T) {
 
 	// Overlong intervals are clamped/fail later, after metadata reveals the real duration.
 	// Invalid URL on purpose: its error proves the video-id lookup is now the first rejection point.
-	_, err := s.SubmitWithCallbacks(context.Background(), ClipRequest{URL: "https://example.com/video", Start: "0:00", End: "6:01"}, nil)
+	err := s.Submit(context.Background(), ClipRequest{URL: "https://example.com/video", Start: "0:00", End: "6:01"}, nil)
 	require.ErrorContains(t, err, "cannot extract video id")
 	require.NotContains(t, err.Error(), "is too long", "duration must not be validated at submit time")
 
-	_, err = s.SubmitWithCallbacks(context.Background(), ClipRequest{URL: "https://example.com/video", Start: "0:31", End: "0:30"}, nil)
+	err = s.Submit(context.Background(), ClipRequest{URL: "https://example.com/video", Start: "0:31", End: "0:30"}, nil)
 	require.ErrorContains(t, err, "must be after start", "reversed interval still fails at submit")
 }
 
@@ -119,16 +119,15 @@ func TestCleanStorageProtectsActiveJobs(t *testing.T) {
 	require.NoError(t, os.WriteFile(doneFile, []byte("done"), 0644))
 
 	s.mu.Lock()
-	s.jobs["job-active"] = &Job{
-		ID:      "job-active",
-		VideoID: "activeVid",
-		Status:  StatusProcessing,
+	s.jobs["job-active"] = &job{
+		id:      "job-active",
+		videoID: "activeVid",
+		status:  statusRunning,
 	}
-	s.jobs["job-done-old"] = &Job{
-		ID:         "job-done-old",
-		VideoID:    "doneVid",
-		Status:     StatusDone,
-		OutputDir:  doneFile,
+	s.jobs["job-done-old"] = &job{
+		id:         "job-done-old",
+		videoID:    "doneVid",
+		status:     statusDone,
 		finishedAt: time.Now().Add(-10 * time.Minute),
 	}
 	// Finished moments ago (e.g. a cache hit still uploading): protected although no progress was ever emitted.
@@ -136,11 +135,10 @@ func TestCleanStorageProtectsActiveJobs(t *testing.T) {
 	require.NoError(t, os.MkdirAll(recentDir, 0755))
 	recentFile := filepath.Join(recentDir, "clip.mp4")
 	require.NoError(t, os.WriteFile(recentFile, []byte("recent"), 0644))
-	s.jobs["job-done-recent"] = &Job{
-		ID:         "job-done-recent",
-		VideoID:    "recentVid",
-		Status:     StatusDone,
-		OutputDir:  recentFile,
+	s.jobs["job-done-recent"] = &job{
+		id:         "job-done-recent",
+		videoID:    "recentVid",
+		status:     statusDone,
 		finishedAt: time.Now(),
 	}
 	s.mu.Unlock()

@@ -2,6 +2,7 @@ package downloader
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -9,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -358,7 +360,7 @@ func TestDownloadSubtitlesDirectVTTSuccess(t *testing.T) {
 	defer srv.Close()
 
 	out := filepath.Join(t.TempDir(), "subs.vtt")
-	require.NoError(t, downloadSubtitlesDirect(context.Background(), srv.URL+"/api/timedtext?v=abc", "", out))
+	require.NoError(t, (&timedtext{}).download(context.Background(), srv.URL+"/api/timedtext?v=abc", "", out))
 	require.Equal(t, []string{"vtt"}, fmts, "valid vtt on first try must not trigger json3 fallback")
 
 	data, err := os.ReadFile(out)
@@ -379,7 +381,7 @@ func TestDownloadSubtitlesDirectJSON3Fallback(t *testing.T) {
 	defer srv.Close()
 
 	out := filepath.Join(t.TempDir(), "subs.vtt")
-	require.NoError(t, downloadSubtitlesDirect(context.Background(), srv.URL+"/api/timedtext?v=abc", "", out))
+	require.NoError(t, (&timedtext{}).download(context.Background(), srv.URL+"/api/timedtext?v=abc", "", out))
 	require.Equal(t, []string{"vtt", "json3"}, fmts, "empty vtt body must trigger the json3 retry")
 
 	data, err := os.ReadFile(out)
@@ -393,7 +395,7 @@ func TestDownloadSubtitlesDirectEmptyBodyFails(t *testing.T) {
 	defer srv.Close()
 
 	out := filepath.Join(t.TempDir(), "subs.vtt")
-	err := downloadSubtitlesDirect(context.Background(), srv.URL+"/api/timedtext?v=abc", "", out)
+	err := (&timedtext{}).download(context.Background(), srv.URL+"/api/timedtext?v=abc", "", out)
 	require.ErrorContains(t, err, "invalid vtt content")
 	_, statErr := os.Stat(out)
 	require.Error(t, statErr, "no subtitle file must be written when every attempt returns an empty body")
@@ -454,4 +456,34 @@ func TestParseVTTMalformedTimingKeepsOwnCue(t *testing.T) {
 		require.Equal(t, want.end, cues[i].end, "cue %d end", i)
 		require.Equal(t, []string{want.text}, cues[i].lines, "cue %d text", i)
 	}
+}
+
+func TestSubtitlesFallBackToYTDLP(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	defer srv.Close()
+	meta := &SourceMeta{Subtitles: map[string][]SubtitleTrack{"en": {{Ext: "vtt", URL: srv.URL + "/api/timedtext?v=abc"}}}}
+	s := newTestService(t)
+	noWait := func(context.Context, time.Duration) error { return nil }
+	s.ytdlp.wait, s.subs.wait = noWait, noWait
+	dir := t.TempDir()
+	r := subtitleRequest{videoID: "abc", lang: "en", endMs: 3000, dir: dir, outPath: filepath.Join(dir, "out.vtt")}
+
+	s.ytdlp.run = func(context.Context, ytdlpRun) ([]byte, string, error) {
+		return nil, "", newYTDLPError(errors.New("exit status 1"), "")
+	}
+	_, _, err := s.subs.forClip(context.Background(), meta, r)
+	require.Equal(t, string(errSubsNotServed), userMessage(err))
+
+	s.ytdlp.run = func(context.Context, ytdlpRun) ([]byte, string, error) {
+		return nil, "", os.WriteFile(filepath.Join(dir, "fullsubs_abc.en.vtt"), []byte(sampleVTT), 0644)
+	}
+	path, translatedBy, err := s.subs.forClip(context.Background(), meta, r)
+	require.NoError(t, err)
+	require.Equal(t, r.outPath, path)
+	require.Empty(t, translatedBy)
+
+	r.startMs, r.endMs = 60000, 70000
+	path, _, err = s.subs.forClip(context.Background(), meta, r)
+	require.NoError(t, err)
+	require.Empty(t, path, "nobody speaks there")
 }

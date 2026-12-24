@@ -2,6 +2,7 @@ package web
 
 import (
 	"context"
+	"encoding/json"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -40,6 +41,33 @@ func postSettings(s *Server, body string) int {
 	rec := httptest.NewRecorder()
 	s.updateSettings(rec, httptest.NewRequest("POST", "/api/settings", strings.NewReader(body)))
 	return rec.Code
+}
+
+func TestSettingsDescribeTheirRules(t *testing.T) {
+	s, _ := newConfigServer(map[string]string{})
+	rec := httptest.NewRecorder()
+	s.getSettings(rec, httptest.NewRequest("GET", "/api/settings", nil))
+	var body struct {
+		Settings []struct {
+			Key      string
+			Min, Max *int
+			Options  []string
+		}
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
+	found := 0
+	for _, e := range body.Settings {
+		switch e.Key {
+		case "YTDLP_RETRIES":
+			found++
+			require.Equal(t, []int{0, 10}, []int{*e.Min, *e.Max})
+		case "YTDLP_CDN_STRATEGY":
+			found++
+			require.Nil(t, e.Min)
+			require.Equal(t, []string{"fallback_first", "primary_first", "off"}, e.Options)
+		}
+	}
+	require.Equal(t, 2, found)
 }
 
 func TestUpdateSettingsClearsValues(t *testing.T) {

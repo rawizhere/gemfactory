@@ -4,6 +4,7 @@ package settings
 import (
 	"context"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -18,6 +19,7 @@ type Provider struct {
 	repo model.ConfigRepository
 	mu   sync.Mutex
 	vals map[string]string // key -> trimmed value; nil until loaded
+	subs []func()          // called after every Set
 }
 
 func New(repo model.ConfigRepository) *Provider {
@@ -59,7 +61,23 @@ func (p *Provider) Invalidate() {
 func (p *Provider) Set(ctx context.Context, name, value string) error {
 	err := p.repo.Set(ctx, name, value)
 	p.Invalidate()
+	p.mu.Lock()
+	subs := slices.Clone(p.subs)
+	p.mu.Unlock()
+	for _, f := range subs {
+		f()
+	}
 	return err
+}
+
+// OnChange registers f to run after every Set, for code that waits on a value instead of reading it when needed.
+func (p *Provider) OnChange(f func()) {
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.subs = append(p.subs, f)
 }
 
 // Resolve returns the effective value of k and its source: "db", "env" or "default".
@@ -81,7 +99,7 @@ func (p *Provider) Value(ctx context.Context, k Key) string {
 
 // Int returns the effective value of k as an integer; zero counts only where the key allows it, else the default applies.
 func (p *Provider) Int(ctx context.Context, k Key) int {
-	if v, err := strconv.Atoi(p.Value(ctx, k)); err == nil && (v > 0 || v == 0 && k.Validate != nil && k.Validate("0") == nil) {
+	if v, err := strconv.Atoi(p.Value(ctx, k)); err == nil && (v > 0 || v == 0 && k.Range != nil && k.Range.Min == 0) {
 		return v
 	}
 	v, _ := strconv.Atoi(k.Def)

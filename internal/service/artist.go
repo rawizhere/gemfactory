@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"gemfactory/internal/model"
 	"html"
@@ -17,41 +18,136 @@ func NewArtistService(repo model.ArtistRepository) *ArtistService {
 	return &ArtistService{repo: repo}
 }
 
-func (s *ArtistService) Add(ctx context.Context, artists []string, isFemale bool) (int, error) {
-	if len(artists) == 0 {
-		return 0, nil
-	}
+// ErrArtistExists means another artist already has the name, ignoring case.
+var ErrArtistExists = errors.New("already exists")
 
-	var models []model.Artist
-	for _, artistName := range artists {
-		models = append(models, model.Artist{
-			Name:     (strings.TrimSpace(artistName)),
-			Gender:   model.FromBool(isFemale),
-			IsActive: true,
-		})
-	}
-
-	err := s.repo.Upsert(ctx, models)
+// byName groups all artists by lower-case name; old data can hold one name in several spellings, the active one goes first.
+func (s *ArtistService) byName(ctx context.Context) (map[string][]model.Artist, error) {
+	artists, err := s.repo.GetAll(ctx)
 	if err != nil {
+		return nil, fmt.Errorf("failed to get all artists: %w", err)
+	}
+	known := make(map[string][]model.Artist, len(artists))
+	for _, a := range artists {
+		key := strings.ToLower(a.Name)
+		if a.IsActive {
+			known[key] = append([]model.Artist{a}, known[key]...)
+		} else {
+			known[key] = append(known[key], a)
+		}
+	}
+	return known, nil
+}
+
+// uniqueNames trims names and drops blanks and repeats, ignoring case.
+func uniqueNames(names []string) []string {
+	var out []string
+	seen := make(map[string]bool, len(names))
+	for _, raw := range names {
+		name := strings.TrimSpace(raw)
+		if key := strings.ToLower(name); name != "" && !seen[key] {
+			seen[key] = true
+			out = append(out, name)
+		}
+	}
+	return out
+}
+
+// Add creates the artists; known ones are reactivated and get the new gender.
+func (s *ArtistService) Add(ctx context.Context, artists []string, isFemale bool) (int, error) {
+	known, err := s.byName(ctx)
+	if err != nil {
+		return 0, err
+	}
+	var models []model.Artist
+	for _, name := range uniqueNames(artists) {
+		if same := known[strings.ToLower(name)]; len(same) > 0 {
+			name = same[0].Name
+		}
+		models = append(models, model.Artist{Name: name, Gender: model.FromBool(isFemale), IsActive: true})
+	}
+	if err := s.repo.Upsert(ctx, models); err != nil {
 		return 0, fmt.Errorf("failed to add artists: %w", err)
 	}
-
 	return len(models), nil
 }
 
-func (s *ArtistService) Deactivate(ctx context.Context, artists []string) (int, error) {
-	if len(artists) == 0 {
-		return 0, nil
+// Import creates artists that are not known yet and returns the names it skipped.
+func (s *ArtistService) Import(ctx context.Context, byGender map[model.Gender][]string) (added int, skipped []string, err error) {
+	known, err := s.byName(ctx)
+	if err != nil {
+		return 0, nil, err
 	}
-
-	cleanNames := make([]string, 0, len(artists))
-	for _, a := range artists {
-		if trimmed := strings.TrimSpace(a); trimmed != "" {
-			cleanNames = append(cleanNames, trimmed)
+	skipped = []string{}
+	seen := make(map[string]bool)
+	var models []model.Artist
+	for gender, names := range byGender {
+		for _, name := range uniqueNames(names) {
+			key := strings.ToLower(name)
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			if len(known[key]) > 0 {
+				skipped = append(skipped, name)
+				continue
+			}
+			models = append(models, model.Artist{Name: name, Gender: gender, IsActive: true})
 		}
 	}
+	if err := s.repo.Upsert(ctx, models); err != nil {
+		return 0, nil, fmt.Errorf("failed to import artists: %w", err)
+	}
+	return len(models), skipped, nil
+}
 
-	return s.repo.DeactivateByNames(ctx, cleanNames)
+// ArtistPatch lists the fields to change; nil leaves a field alone.
+type ArtistPatch struct {
+	Name     *string
+	IsActive *bool
+	Gender   *model.Gender
+}
+
+// Update applies the patch and returns the artist, or nil if there is none with this id.
+func (s *ArtistService) Update(ctx context.Context, id int, patch ArtistPatch) (*model.Artist, error) {
+	artist, err := s.repo.GetByID(ctx, id)
+	if err != nil || artist == nil {
+		return nil, err
+	}
+	if patch.Name != nil && *patch.Name != artist.Name {
+		known, err := s.byName(ctx)
+		if err != nil {
+			return nil, err
+		}
+		for _, other := range known[strings.ToLower(*patch.Name)] {
+			if other.ArtistID != id {
+				return nil, fmt.Errorf("artist %s %w", other.Name, ErrArtistExists)
+			}
+		}
+		artist.Name = *patch.Name
+	}
+	if patch.IsActive != nil {
+		artist.IsActive = *patch.IsActive
+	}
+	if patch.Gender != nil {
+		artist.Gender = *patch.Gender
+	}
+	return artist, s.repo.Update(ctx, artist)
+}
+
+// Deactivate turns off every spelling of the given names.
+func (s *ArtistService) Deactivate(ctx context.Context, artists []string) (int, error) {
+	known, err := s.byName(ctx)
+	if err != nil {
+		return 0, err
+	}
+	var names []string
+	for _, name := range uniqueNames(artists) {
+		for _, a := range known[strings.ToLower(name)] {
+			names = append(names, a.Name)
+		}
+	}
+	return s.repo.DeactivateByNames(ctx, names)
 }
 
 // ArtistList holds sorted artist names split by gender; mixed groups are listed as male.

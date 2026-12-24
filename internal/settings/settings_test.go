@@ -70,6 +70,14 @@ func TestKeyCheck(t *testing.T) {
 	require.Error(t, validateUserAgents("# only a comment\n"))
 }
 
+func TestOnChangeRunsAfterSet(t *testing.T) {
+	p := New(&countingRepo{values: map[string]string{}})
+	var seen int
+	p.OnChange(func() { seen = p.Int(context.Background(), DownloadConcurrency) })
+	require.NoError(t, p.Set(context.Background(), DownloadConcurrency.Name, "7"))
+	require.Equal(t, 7, seen, "the callback reads the new value")
+}
+
 func TestIntZero(t *testing.T) {
 	t.Setenv("YTDLP_RETRIES", "0")
 	t.Setenv("DOWNLOAD_RETENTION_HOURS", "0")

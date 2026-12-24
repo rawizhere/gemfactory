@@ -53,7 +53,6 @@ func (f *Fetcher) parseRESTWindow(ctx context.Context, after, before time.Time, 
 		slog.String("month", month),
 		slog.String("year", year))
 
-	seen := make(map[string]bool)
 	for _, post := range posts {
 		if ctx.Err() != nil {
 			return
@@ -78,12 +77,6 @@ func (f *Fetcher) parseRESTWindow(ctx context.Context, after, before time.Time, 
 					continue
 				}
 			}
-			key := fmt.Sprintf("%s|%s|%s|%s", r.Artist, r.Date.Format("2006-01-02"), strings.ToLower(r.AlbumName), strings.ToLower(r.Title))
-			if seen[key] {
-				continue
-			}
-			seen[key] = true
-
 			if !yield(*r, nil) {
 				return
 			}
@@ -233,10 +226,6 @@ func parseEventPageFromDoc(doc *goquery.Document, url string) []*Release {
 		}
 	}
 
-	if isTBA(metaTrack) {
-		metaTrack = ""
-	}
-
 	yt, _ := doc.Find("iframe[src*='youtube']").Attr("src")
 	if strings.Contains(yt, "embed/") {
 		id := strings.Split(yt, "embed/")[1]
@@ -348,12 +337,6 @@ func cleanCellText(s string) string {
 	s = strings.ReplaceAll(s, "( )", "")
 	s = strings.ReplaceAll(s, "()", "")
 	return strings.Join(strings.Fields(s), " ")
-}
-
-// isTBA reports placeholder track names like "To Be Announced (TBA)".
-func isTBA(s string) bool {
-	low := strings.ToLower(strings.TrimSpace(s))
-	return low == "tba" || strings.HasPrefix(low, "to be announced")
 }
 
 // trackName splits titles on curly quotes, so “A”, “B” becomes "A / B".

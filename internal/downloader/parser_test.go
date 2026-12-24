@@ -7,137 +7,148 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestParseClipArgsBasic(t *testing.T) {
-	p, err := ParseClipArgs([]string{"https://www.youtube.com/watch?v=X56FLo6qslE", "0:26", "0:32"})
+func TestParseRequestsBasic(t *testing.T) {
+	reqs, err := ParseRequests([]string{"https://www.youtube.com/watch?v=X56FLo6qslE", "0:26", "0:32"}, ModeSubs)
 	require.NoError(t, err)
-	require.Equal(t, "https://www.youtube.com/watch?v=X56FLo6qslE", p.URL)
-	require.Len(t, p.Intervals, 1)
-	require.Equal(t, "0:26", p.Intervals[0].Start)
-	require.Equal(t, "0:32", p.Intervals[0].End)
-	require.Empty(t, p.SubsLang)
-	require.False(t, p.HQ, "unexpected flags: %+v", p)
-	require.False(t, p.GIF)
-	require.False(t, p.Shorts)
+	require.Equal(t, "https://www.youtube.com/watch?v=X56FLo6qslE", reqs[0].URL)
+	require.Len(t, reqs, 1)
+	require.Equal(t, "0:26", reqs[0].Start)
+	require.Equal(t, "0:32", reqs[0].End)
+	require.Equal(t, "en", reqs[0].SubsLang, "/subs defaults to English")
+	require.False(t, reqs[0].HQ, "unexpected flags: %+v", reqs)
+	require.False(t, reqs[0].GIF)
+	require.False(t, reqs[0].Shorts)
 }
 
-func TestParseClipArgsMultipleIntervalsAndLang(t *testing.T) {
-	p, err := ParseClipArgs([]string{
+func TestParseRequestsMultipleIntervalsAndLang(t *testing.T) {
+	reqs, err := ParseRequests([]string{
 		"https://www.youtube.com/watch?v=r0u5URS3VXE",
 		"4:00", "4:01", "4:02", "4:04", "ru",
-	})
+	}, ModeSubs)
 	require.NoError(t, err)
-	require.Len(t, p.Intervals, 2, "intervals = %+v", p.Intervals)
-	require.Equal(t, "4:00", p.Intervals[0].Start, "intervals = %+v", p.Intervals)
-	require.Equal(t, "4:01", p.Intervals[0].End, "intervals = %+v", p.Intervals)
-	require.Equal(t, "4:02", p.Intervals[1].Start, "intervals = %+v", p.Intervals)
-	require.Equal(t, "4:04", p.Intervals[1].End, "intervals = %+v", p.Intervals)
-	require.Equal(t, "ru", p.SubsLang)
+	require.Len(t, reqs, 2, "intervals = %+v", reqs)
+	require.Equal(t, "4:00", reqs[0].Start, "intervals = %+v", reqs)
+	require.Equal(t, "4:01", reqs[0].End, "intervals = %+v", reqs)
+	require.Equal(t, "4:02", reqs[1].Start, "intervals = %+v", reqs)
+	require.Equal(t, "4:04", reqs[1].End, "intervals = %+v", reqs)
+	require.Equal(t, "ru", reqs[0].SubsLang)
 }
 
-func TestParseClipArgsSecondsMsAndFlags(t *testing.T) {
-	p, err := ParseClipArgs([]string{
+func TestParseRequestsSecondsMsAndFlags(t *testing.T) {
+	reqs, err := ParseRequests([]string{
 		"https://youtu.be/DaLioUGhHZo", "855.44", "872.40", "hq", "meta",
-	})
+	}, ModeSubs)
 	require.NoError(t, err)
-	require.True(t, p.HQ, "flags not parsed: %+v", p)
-	require.Empty(t, p.SubsLang, "meta is an ignored flag, not a language")
-	require.Equal(t, "855.44", p.Intervals[0].Start, "intervals = %+v", p.Intervals)
-	require.Equal(t, "872.40", p.Intervals[0].End, "intervals = %+v", p.Intervals)
+	require.True(t, reqs[0].HQ, "flags not parsed: %+v", reqs)
+	require.Equal(t, "en", reqs[0].SubsLang, "meta is an ignored flag, not a language")
+	require.Equal(t, "855.44", reqs[0].Start, "intervals = %+v", reqs)
+	require.Equal(t, "872.40", reqs[0].End, "intervals = %+v", reqs)
 }
 
-func TestParseClipArgsQualityFlags(t *testing.T) {
+func TestParseRequestsQualityFlags(t *testing.T) {
 	for _, flag := range []string{"720p", "-720p", "-720", "720"} {
-		p, err := ParseClipArgs([]string{"https://youtu.be/DaLioUGhHZo", "0:10", "0:20", flag})
+		reqs, err := ParseRequests([]string{"https://youtu.be/DaLioUGhHZo", "0:10", "0:20", flag}, ModeSubs)
 		require.NoError(t, err, "flag %s", flag)
-		require.Equal(t, "720p", p.Quality, "flag %s", flag)
+		require.Equal(t, "720p", reqs[0].Quality, "flag %s", flag)
 	}
 
-	p, err := ParseClipArgs([]string{"https://youtu.be/DaLioUGhHZo", "-q", "720", "0:10", "0:20"})
+	reqs, err := ParseRequests([]string{"https://youtu.be/DaLioUGhHZo", "-q", "720", "0:10", "0:20"}, ModeSubs)
 	require.NoError(t, err)
-	require.Equal(t, "720", p.Quality)
+	require.Equal(t, "720", reqs[0].Quality)
 }
 
-func TestParseClipArgsNoDesc(t *testing.T) {
-	p, err := ParseClipArgs([]string{"https://www.tiktok.com/@u/video/123", "nodesc"})
+func TestParseRequestsNoDesc(t *testing.T) {
+	reqs, err := ParseRequests([]string{"https://www.tiktok.com/@u/video/123", "nodesc"}, ModeSubs)
 	require.NoError(t, err)
-	require.True(t, p.NoDesc, "nodesc not parsed: %+v", p)
-	require.True(t, p.Shorts)
+	require.True(t, reqs[0].NoDesc, "nodesc not parsed: %+v", reqs)
+	require.True(t, reqs[0].Shorts)
 }
 
-func TestParseDirectFlags(t *testing.T) {
-	hq, noDesc, lang := ParseDirectFlags("https://www.youtube.com/shorts/abc123XYZ_- hq nodesc")
-	require.True(t, hq)
-	require.True(t, noDesc)
-	require.Empty(t, lang)
-
-	hq, noDesc, lang = ParseDirectFlags("https://vm.tiktok.com/ZN8yL3o4D/")
-	require.False(t, hq)
-	require.False(t, noDesc)
-	require.Empty(t, lang)
+func TestDirectRequest(t *testing.T) {
+	const url = "https://www.youtube.com/shorts/abc123XYZ_-"
+	require.Equal(t, ClipRequest{URL: url, Shorts: true, HQ: true, NoDesc: true}, DirectRequest(url, url+" hq nodesc 720p"))
+	require.Equal(t, ClipRequest{URL: url, Shorts: true}, DirectRequest(url, url))
 }
 
-func TestParseDirectFlagsLang(t *testing.T) {
+func TestDirectRequestCaptionLang(t *testing.T) {
 	const url = "https://x.com/u/status/1"
 	for text, want := range map[string]string{
 		url + " en":           "en",
+		url + " RU":           "ru",
 		url + " hq en":        "en",
 		url + "\nru":          "ru",
+		url + " ru nodesc":    "",
+		url + " kr":           "",
+		url + " no":           "",
 		url + " so cute":      "",
 		"hi " + url:           "",
+		"en " + url:           "",
 		"look " + url + " en": "",
+		url + " en 720p":      "",
+		url + " en nollm":     "",
 	} {
-		_, _, lang := ParseDirectFlags(text)
-		require.Equal(t, want, lang, "message %q", text)
+		require.Equal(t, want, DirectRequest(url, text).CaptionLang, "message %q", text)
+	}
+	const insta = "https://www.instagram.com/p/ABC123/"
+	require.Empty(t, DirectRequest(insta, insta+" en").CaptionLang, "only tweets are translated")
+}
+
+func TestParseRequestsModes(t *testing.T) {
+	args := []string{"https://youtu.be/DaLioUGhHZo", "0:10", "0:20", "ru", "nollm"}
+	want := ClipRequest{URL: args[0], Start: "0:10", End: "0:20"}
+	for mode, change := range map[Mode]func(*ClipRequest){
+		ModeClip:  func(*ClipRequest) {},
+		ModeGIF:   func(r *ClipRequest) { r.GIF = true },
+		ModeAudio: func(r *ClipRequest) { r.AudioOnly = true },
+		ModeSubs:  func(r *ClipRequest) { r.SubsLang, r.SubsNoLLM = "ru", true },
+	} {
+		expected := want
+		change(&expected)
+		reqs, err := ParseRequests(args, mode)
+		require.NoError(t, err)
+		require.Equal(t, []ClipRequest{expected}, reqs, "mode %d", mode)
 	}
 }
 
-func TestCaptionLang(t *testing.T) {
-	const tweet = "https://x.com/u/status/1"
-	for lang, want := range map[string]string{"en": "en", "RU": "ru", "kr": "", "no": "", "": ""} {
-		require.Equal(t, want, CaptionLang(tweet, lang), "lang %q", lang)
-	}
-	require.Empty(t, CaptionLang("https://www.instagram.com/p/ABC123/", "en"), "only tweets are translated")
-}
-
-func TestParseClipArgsShorts(t *testing.T) {
-	p, err := ParseClipArgs([]string{"https://www.youtube.com/shorts/abc123XYZ_-"})
+func TestParseRequestsShorts(t *testing.T) {
+	reqs, err := ParseRequests([]string{"https://www.youtube.com/shorts/abc123XYZ_-"}, ModeSubs)
 	require.NoError(t, err)
-	require.True(t, p.Shorts, "shorts URL not detected")
-	require.Len(t, p.Intervals, 1, "expected 1 empty interval for full short, got %+v", p.Intervals)
-	require.Empty(t, p.Intervals[0].Start, "expected 1 empty interval for full short, got %+v", p.Intervals)
+	require.True(t, reqs[0].Shorts, "shorts URL not detected")
+	require.Len(t, reqs, 1, "expected 1 empty interval for full short, got %+v", reqs)
+	require.Empty(t, reqs[0].Start, "expected 1 empty interval for full short, got %+v", reqs)
 }
 
-func TestParseClipArgsShortsWithIntervals(t *testing.T) {
-	p, err := ParseClipArgs([]string{"https://www.youtube.com/shorts/abc123XYZ_-", "0:10", "0:25"})
+func TestParseRequestsShortsWithIntervals(t *testing.T) {
+	reqs, err := ParseRequests([]string{"https://www.youtube.com/shorts/abc123XYZ_-", "0:10", "0:25"}, ModeSubs)
 	require.NoError(t, err)
-	require.False(t, p.Shorts, "expected Shorts to be false when intervals are provided")
-	require.Len(t, p.Intervals, 1, "expected 1 interval (0:10 - 0:25), got %+v", p.Intervals)
-	require.Equal(t, "0:10", p.Intervals[0].Start, "expected 1 interval (0:10 - 0:25), got %+v", p.Intervals)
-	require.Equal(t, "0:25", p.Intervals[0].End, "expected 1 interval (0:10 - 0:25), got %+v", p.Intervals)
+	require.False(t, reqs[0].Shorts, "expected Shorts to be false when intervals are provided")
+	require.Len(t, reqs, 1, "expected 1 interval (0:10 - 0:25), got %+v", reqs)
+	require.Equal(t, "0:10", reqs[0].Start, "expected 1 interval (0:10 - 0:25), got %+v", reqs)
+	require.Equal(t, "0:25", reqs[0].End, "expected 1 interval (0:10 - 0:25), got %+v", reqs)
 }
 
-func TestParseClipArgsTikTok(t *testing.T) {
-	p, err := ParseClipArgs([]string{"https://www.tiktok.com/@user/video/7123456789012345678"})
+func TestParseRequestsTikTok(t *testing.T) {
+	reqs, err := ParseRequests([]string{"https://www.tiktok.com/@user/video/7123456789012345678"}, ModeSubs)
 	require.NoError(t, err)
-	require.True(t, p.Shorts, "tiktok URL not detected as direct full video")
-	require.Len(t, p.Intervals, 1, "expected 1 empty interval for full tiktok video, got %+v", p.Intervals)
-	require.Empty(t, p.Intervals[0].Start, "expected 1 empty interval for full tiktok video, got %+v", p.Intervals)
+	require.True(t, reqs[0].Shorts, "tiktok URL not detected as direct full video")
+	require.Len(t, reqs, 1, "expected 1 empty interval for full tiktok video, got %+v", reqs)
+	require.Empty(t, reqs[0].Start, "expected 1 empty interval for full tiktok video, got %+v", reqs)
 }
 
-func TestParseClipArgsIgnoresExtraURLTokens(t *testing.T) {
-	p, err := ParseClipArgs([]string{
+func TestParseRequestsIgnoresExtraURLTokens(t *testing.T) {
+	reqs, err := ParseRequests([]string{
 		"https://www.youtube.com/watch?v=VFrd1c8IrmA",
 		"(https://www.youtube.com/watch?v=VFrd1c8IrmA&t=53)",
 		"0:53.6", "1:01", "(https://youtu.be/VFrd1c8IrmA?t=61)",
-	})
+	}, ModeSubs)
 	require.NoError(t, err)
-	require.Equal(t, "https://www.youtube.com/watch?v=VFrd1c8IrmA", p.URL)
-	require.Len(t, p.Intervals, 1, "intervals = %+v", p.Intervals)
-	require.Equal(t, "0:53.6", p.Intervals[0].Start, "intervals = %+v", p.Intervals)
-	require.Equal(t, "1:01", p.Intervals[0].End, "intervals = %+v", p.Intervals)
+	require.Equal(t, "https://www.youtube.com/watch?v=VFrd1c8IrmA", reqs[0].URL)
+	require.Len(t, reqs, 1, "intervals = %+v", reqs)
+	require.Equal(t, "0:53.6", reqs[0].Start, "intervals = %+v", reqs)
+	require.Equal(t, "1:01", reqs[0].End, "intervals = %+v", reqs)
 }
 
-func TestParseClipArgsErrors(t *testing.T) {
+func TestParseRequestsErrors(t *testing.T) {
 	cases := [][]string{
 		{"0:26", "0:32"},                        // no url
 		{"https://youtu.be/x", "5"},             // odd timecode count
@@ -146,7 +157,7 @@ func TestParseClipArgsErrors(t *testing.T) {
 		{"https://youtu.be/x", "bad 0:30 junk"}, // no valid pairs
 	}
 	for i, args := range cases {
-		_, err := ParseClipArgs(args)
+		_, err := ParseRequests(args, ModeSubs)
 		require.Error(t, err, "case %d: expected error for %v", i, args)
 	}
 }
@@ -156,9 +167,8 @@ func TestDetectImplicitClipsSingleVideo(t *testing.T) {
 	cmds := DetectImplicitClips(text)
 	require.Len(t, cmds, 1)
 	require.Equal(t, "https://www.youtube.com/watch?v=X56FLo6qslE", cmds[0].URL)
-	require.Len(t, cmds[0].Intervals, 1)
-	require.Equal(t, "0:26", cmds[0].Intervals[0].Start)
-	require.Equal(t, "0:32", cmds[0].Intervals[0].End)
+	require.Equal(t, "0:26", cmds[0].Start)
+	require.Equal(t, "0:32", cmds[0].End)
 	require.Empty(t, cmds[0].SubsLang)
 }
 
@@ -168,11 +178,11 @@ func TestDetectImplicitClipsTwoVideosWithLang(t *testing.T) {
 	cmds := DetectImplicitClips(text)
 	require.Len(t, cmds, 2)
 	require.Equal(t, "https://www.youtube.com/watch?v=mJ2yfsz1Tto", cmds[0].URL)
-	require.Equal(t, "7:26", cmds[0].Intervals[0].Start)
-	require.Equal(t, "9:13", cmds[0].Intervals[0].End)
+	require.Equal(t, "7:26", cmds[0].Start)
+	require.Equal(t, "9:13", cmds[0].End)
 	require.Equal(t, "https://www.youtube.com/watch?v=GcgUKMU3yzw", cmds[1].URL)
-	require.Equal(t, "10:28", cmds[1].Intervals[0].Start)
-	require.Equal(t, "10:33", cmds[1].Intervals[0].End)
+	require.Equal(t, "10:28", cmds[1].Start)
+	require.Equal(t, "10:33", cmds[1].End)
 	for _, c := range cmds {
 		require.Equal(t, "ru", c.SubsLang, "lang must apply to every job: %+v", c)
 	}
@@ -306,24 +316,23 @@ func TestVariantSuffixQuality(t *testing.T) {
 	require.Equal(t, "-hq", variantSuffix(reqHQ))
 }
 
-func TestParseClipArgsRejectsOptionAsURL(t *testing.T) {
+func TestParseRequestsRejectsOptionAsURL(t *testing.T) {
 	for _, arg := range []string{
 		"--update-to=httpevil/r@youtu.be/AAAAAAAAAAA",
 		"--exec=id;#https://youtu.be/AAAAAAAAAAA",
 	} {
-		_, err := ParseClipArgs([]string{arg, "0:01", "0:05"})
+		_, err := ParseRequests([]string{arg, "0:01", "0:05"}, ModeSubs)
 		require.Error(t, err, arg)
 	}
 }
 
-func TestParseAudioArgsWithoutTimecodes(t *testing.T) {
+func TestParseRequestsAudioWithoutTimecodes(t *testing.T) {
 	const url = "https://youtu.be/AAAAAAAAAAA"
-	p, err := ParseAudioArgs([]string{url})
+	reqs, err := ParseRequests([]string{url}, ModeAudio)
 	require.NoError(t, err)
-	require.Equal(t, []TimeInterval{{}}, p.Intervals)
-	require.False(t, p.Shorts)
+	require.Equal(t, []ClipRequest{{URL: url, AudioOnly: true}}, reqs)
 
-	_, err = ParseClipArgs([]string{url})
+	_, err = ParseRequests([]string{url}, ModeClip)
 	require.Error(t, err, "/clip still needs timecodes")
 }
 

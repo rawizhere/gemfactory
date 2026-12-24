@@ -77,9 +77,8 @@ func NewBot(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*Bot,
 
 	// yt-dlp downloader: resolve binary, start nightly update loop.
 	cookieRepo := storage.NewCookieRepository(db.GetDB())
-	concurrency := provider.Int(botCtx, settings.DownloadConcurrency)
-	downloaderSvc := downloader.NewService(cookieRepo, provider, cfg.AppDataDir, concurrency, logger)
-	if err := downloader.EnsureYTDLP(botCtx); err != nil {
+	downloaderSvc := downloader.NewService(cookieRepo, provider, cfg.AppDataDir, logger)
+	if err := downloader.EnsureYTDLP(); err != nil {
 		logger.Warn("yt-dlp unavailable at startup; downloads disabled until next restart", slog.Any("error", err))
 	} else {
 		downloader.StartYTDLPUpdateLoop(botCtx)
@@ -101,7 +100,7 @@ func NewBot(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*Bot,
 		Cookies:    cookieRepo,
 		Downloads:  downloaderSvc,
 		ReleaseSvc: services.Release,
-		Scraper:    services.Scraper,
+		ArtistSvc:  services.Artist,
 	})
 
 	adminNotifier := notify.NewAdminNotifier(provider, tgClient, logger)

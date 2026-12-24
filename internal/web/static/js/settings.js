@@ -4,8 +4,7 @@ import { $, el, tableWrap, api, toast, confirmDialog } from './api.js';
 // Schema-driven settings page: sub-tabs, field editors, dirty tracking.
 // ---------------------------------------------------------------------------
 
-const PRESETS = ['ultrafast', 'superfast', 'veryfast', 'faster', 'fast', 'medium', 'slow'];
-
+// Limits and allowed values come from /api/settings; this file adds labels, units and hints.
 const FIELD = (key, label, type, opts = {}) => ({ key, label, type, ...opts });
 
 const SECTIONS = [
@@ -13,24 +12,24 @@ const SECTIONS = [
     id: 'downloads',
     title: 'Downloads',
     fields: [
-      FIELD('DOWNLOAD_CONCURRENCY', 'Max Concurrent Downloads', 'number', { min: 1, max: 20, hint: 'Parallel download & re-encode jobs' }),
-      FIELD('DOWNLOAD_RETENTION_HOURS', 'Auto-Cleanup Retention', 'number', { min: 1, max: 8760, unit: 'hours', hint: 'Downloaded files older than this are removed hourly' }),
-      FIELD('TG_FILE_LIMIT_MB', 'Telegram File Limit', 'number', { min: 1, max: 2048, unit: 'MB', hint: 'Larger clips are rejected with a "shorter interval" error' }),
-      FIELD('CLIP_MAX_DURATION_SECONDS', 'Max Clip Length', 'number', { min: 5, max: 3600, unit: 'sec', hint: 'Standard quality limit; end past video length clamps to the end' }),
-      FIELD('CLIP_MAX_DURATION_HQ_SECONDS', 'Max HQ Clip Length', 'number', { min: 5, max: 600, unit: 'sec', hint: 'Limit for hq clips' }),
-      FIELD('CLIP_MAX_INTERVALS', 'Max Clips per Message', 'number', { min: 1, max: 50, hint: 'Messages with more timecode pairs are rejected' }),
+      FIELD('DOWNLOAD_CONCURRENCY', 'Max Concurrent Downloads', 'number', { hint: 'Parallel download & re-encode jobs' }),
+      FIELD('DOWNLOAD_RETENTION_HOURS', 'Auto-Cleanup Retention', 'number', { unit: 'hours', hint: 'Downloaded files older than this are removed hourly' }),
+      FIELD('TG_FILE_LIMIT_MB', 'Telegram File Limit', 'number', { unit: 'MB', hint: 'Larger clips are rejected with a "shorter interval" error' }),
+      FIELD('CLIP_MAX_DURATION_SECONDS', 'Max Clip Length', 'number', { unit: 'sec', hint: 'Standard quality limit; end past video length clamps to the end' }),
+      FIELD('CLIP_MAX_DURATION_HQ_SECONDS', 'Max HQ Clip Length', 'number', { unit: 'sec', hint: 'Limit for hq clips' }),
+      FIELD('CLIP_MAX_INTERVALS', 'Max Clips per Message', 'number', { hint: 'Messages with more timecode pairs are rejected' }),
       FIELD('YTDLP_PROXY', 'yt-dlp Proxy', 'text', { placeholder: 'socks5://host:port (empty = direct)', hint: 'Applies to new yt-dlp processes' }),
       FIELD('YTDLP_CDN_STRATEGY', 'YouTube CDN Strategy', 'select', {
-        options: [
-          ['fallback_first', 'Alternative CDNs first, primary last'],
-          ['primary_first', 'Primary CDN first, fallback on timeout'],
-          ['off', 'Primary CDN only (no fallback)'],
-        ],
+        labels: {
+          fallback_first: 'Alternative CDNs first, primary last',
+          primary_first: 'Primary CDN first, fallback on timeout',
+          off: 'Primary CDN only (no fallback)',
+        },
         hint: 'Controls how yt-dlp picks googlevideo.com CDN hosts from mn=',
       }),
-      FIELD('YTDLP_SOCKET_TIMEOUT', 'yt-dlp Socket Timeout', 'number', { min: 3, max: 60, unit: 'sec', hint: 'Per-read socket timeout for yt-dlp' }),
-      FIELD('YTDLP_RETRIES', 'yt-dlp Retries', 'number', { min: 0, max: 10, hint: 'Download retry count inside yt-dlp before fallback' }),
-      FIELD('CLIP_DELETE_STATUS', 'Status Card After Completion', 'select', { options: [['false', 'Keep status message'], ['true', 'Delete status message']] }),
+      FIELD('YTDLP_SOCKET_TIMEOUT', 'yt-dlp Socket Timeout', 'number', { unit: 'sec', hint: 'Per-read socket timeout for yt-dlp' }),
+      FIELD('YTDLP_RETRIES', 'yt-dlp Retries', 'number', { hint: 'Download retry count inside yt-dlp before fallback' }),
+      FIELD('CLIP_DELETE_STATUS', 'Status Card After Completion', 'select', { labels: { false: 'Keep status message', true: 'Delete status message' } }),
     ],
     extra: 'storage',
   },
@@ -45,10 +44,10 @@ const SECTIONS = [
     id: 'encoding',
     title: 'Encoding',
     fields: [
-      FIELD('CLIP_CRF', 'Clip Video Quality (CRF)', 'number', { min: 15, max: 35, hint: 'H.264 CRF: lower = better quality' }),
-      FIELD('SUBS_CRF', 'Subtitled Video Quality (CRF)', 'number', { min: 15, max: 35, hint: 'CRF for hardsubbed video' }),
-      FIELD('CLIP_PRESET', 'x264 Encoding Preset', 'select', { options: PRESETS.map((p) => [p, p]), hint: 'CPU speed vs file compression' }),
-      FIELD('CLIP_AUDIO_BITRATE', 'Audio Bitrate', 'select', { options: [['128k', '128k'], ['192k', '192k'], ['256k', '256k'], ['320k', '320k']], hint: 'AAC audio encoding bitrate' }),
+      FIELD('CLIP_CRF', 'Clip Video Quality (CRF)', 'number', { hint: 'H.264 CRF: lower = better quality' }),
+      FIELD('SUBS_CRF', 'Subtitled Video Quality (CRF)', 'number', { hint: 'CRF for hardsubbed video' }),
+      FIELD('CLIP_PRESET', 'x264 Encoding Preset', 'select', { hint: 'CPU speed vs file compression' }),
+      FIELD('CLIP_AUDIO_BITRATE', 'Audio Bitrate', 'select', { hint: 'AAC audio encoding bitrate' }),
     ],
   },
   {
@@ -56,8 +55,8 @@ const SECTIONS = [
     title: 'Grok',
     fields: [
       FIELD('GROK_ENABLED', 'Enable @grok commands', 'bool', { hint: 'Enable @grok это правда / перескажи / мнение in replies' }),
-      FIELD('GROK_RATE_LIMIT', 'Rate Limit (requests per min)', 'number', { min: 1, max: 1000, unit: 'req/min', hint: 'Maximum allowed Grok calls per minute, shared across all @grok commands' }),
-      FIELD('GROK_MAX_CHARS', 'Max Target Text Length (chars)', 'number', { min: 100, max: 50000, unit: 'chars', hint: 'Max input character length passed to Grok' }),
+      FIELD('GROK_RATE_LIMIT', 'Rate Limit (requests per min)', 'number', { unit: 'req/min', hint: 'Grok calls per user per minute, counted across all @grok commands' }),
+      FIELD('GROK_MAX_CHARS', 'Max Target Text Length (chars)', 'number', { unit: 'chars', hint: 'Max input character length passed to Grok' }),
     ],
     extra: 'grok',
   },
@@ -75,7 +74,7 @@ const SECTIONS = [
 ];
 
 const state = {
-  entries: new Map(), // key -> {value, source, masked, default}
+  entries: new Map(), // key -> {value, source, masked, default, min, max, options}
   edited: new Map(),  // key -> raw editor string, only while unsaved
   system: [],
   active: 'downloads',
@@ -130,14 +129,15 @@ function buildEditor(f) {
   let node;
   if (f.type === 'select') {
     node = el('select');
-    f.options.forEach(([val, label]) => {
-      node.appendChild(el('option', { value: val }, label));
+    // A value set through the environment may be missing from the options; show it anyway.
+    new Set([...(e.options || []), current]).forEach((val) => {
+      node.appendChild(el('option', { value: val }, f.labels?.[val] || val));
     });
     node.value = current;
   } else {
     node = el('input', { type: f.type });
-    if (f.min !== undefined) node.min = f.min;
-    if (f.max !== undefined) node.max = f.max;
+    if (e.min !== undefined) node.min = e.min;
+    if (e.max !== undefined) node.max = e.max;
     if (f.placeholder) node.placeholder = f.placeholder;
     if (f.mono) node.style.cssText = 'font-family:monospace; font-size:0.8rem;';
     node.value = current;
@@ -476,7 +476,7 @@ function renderTranslationGeneralCard(root) {
   if (fRu.hint) colRu.appendChild(el('span', { class: 'fld-hint' }, fRu.hint));
   grid.appendChild(colRu);
 
-  const fTimeout = FIELD('TRANSLATION_TIMEOUT', 'Request Timeout', 'number', { min: 10, max: 600, unit: 'sec', hint: 'Per Gemini request' });
+  const fTimeout = FIELD('TRANSLATION_TIMEOUT', 'Request Timeout', 'number', { unit: 'sec', hint: 'Per Gemini request' });
   const colTimeout = el('div', { class: 'trans-col' });
   const headTimeout = el('div', { class: 'trans-col-head' });
   headTimeout.appendChild(el('label', { for: `fld-${fTimeout.key}` }, fTimeout.label));
