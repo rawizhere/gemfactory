@@ -5,9 +5,14 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path"
+	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"log/slog"
 
@@ -22,10 +27,17 @@ import (
 	"gemfactory/internal/telegram"
 )
 
-// fakeAPI is a Telegram Bot API server that records the text of every message sent or edited.
+// fakeAPI is a Telegram Bot API server that records the method and text of every call.
 type fakeAPI struct {
-	mu    sync.Mutex
-	texts []string
+	mu      sync.Mutex
+	texts   []string
+	methods []string
+}
+
+func (f *fakeAPI) called(method string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Contains(f.methods, method)
 }
 
 func (f *fakeAPI) sent() []string {
@@ -59,6 +71,7 @@ func newTestBase(t *testing.T, cfg memConfig) (*BaseHandler, *fakeAPI) {
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		api.mu.Lock()
 		api.texts = append(api.texts, body.Text)
+		api.methods = append(api.methods, path.Base(r.URL.Path))
 		api.mu.Unlock()
 		_, _ = w.Write([]byte(`{"ok":true,"result":{"message_id":7,"date":1,"chat":{"id":1,"type":"private"}}}`))
 	}))
@@ -134,4 +147,45 @@ func TestParseRejectsUnknownMonth(t *testing.T) {
 	m.From = &telego.User{ID: 10, Username: "boss"}
 	NewAdminHandlers(base).Parse(context.Background(), m)
 	require.Equal(t, []string{"Usage: /parse [month] [year] or /parse [year]"}, api.sent())
+}
+
+func TestOnlyPlainXLinkTranslatesCaption(t *testing.T) {
+	const url = "https://x.com/u/status/42"
+	const notice = "Couldn't translate the caption"
+	t.Setenv("GEMINI_API_KEY", "")
+
+	for text, wantNotice := range map[string]bool{
+		url + " ru":                  true,
+		url:                          false,
+		url + " ru nodesc":           false,
+		"/subs " + url + " ru nollm": false,
+		"/gif " + url + " ru":        false,
+		"/clip " + url + " ru":       false,
+	} {
+		t.Run(text, func(t *testing.T) {
+			base, api := newTestBase(t, memConfig{})
+			dir := t.TempDir()
+			post := filepath.Join(dir, "downloads", "youtube", "tw_42")
+			require.NoError(t, os.MkdirAll(post, 0755))
+			require.NoError(t, os.WriteFile(filepath.Join(post, "tw_42_1.jpg"), []byte("img"), 0644))
+			require.NoError(t, os.WriteFile(filepath.Join(post, "tw_42_post.json"),
+				[]byte(`{"title":"원문","caption":"<b>원문</b>","tweet_text":"원문","items":[{"name":"tw_42_1.jpg"}]}`), 0644))
+			h := NewClipHandlers(base, downloader.NewService(nil, base.Services.Settings, dir, 1, base.Logger), nil)
+
+			switch msg := privateMessage(text); {
+			case strings.HasPrefix(text, "/subs"):
+				h.Subs(context.Background(), msg)
+			case strings.HasPrefix(text, "/gif"):
+				h.Gif(context.Background(), msg)
+			case strings.HasPrefix(text, "/clip"):
+				h.Clip(context.Background(), msg)
+			default:
+				h.DirectLink(context.Background(), msg, url)
+			}
+
+			require.Eventually(t, func() bool { return api.called("deleteMessage") }, 5*time.Second, 5*time.Millisecond)
+			require.True(t, api.called("sendPhoto"))
+			require.Equal(t, wantNotice, strings.Contains(strings.Join(api.sent(), "\n"), notice))
+		})
+	}
 }
