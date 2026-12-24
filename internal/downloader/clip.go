@@ -362,6 +362,9 @@ func variantSuffix(req ClipRequest) string {
 	if req.SubsNoLLM {
 		parts = append(parts, "yt")
 	}
+	if req.CaptionLang != "" {
+		parts = append(parts, "caption", sanitizeName(req.CaptionLang))
+	}
 	if len(parts) == 0 {
 		return ""
 	}
