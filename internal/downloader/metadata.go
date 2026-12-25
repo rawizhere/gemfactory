@@ -122,6 +122,8 @@ func (s *Service) infoPath(videoID string) string {
 
 func (s *Service) ExtractMetadata(ctx context.Context, url, videoID, cookieFile string) (*SourceMeta, error) {
 	metaPath := s.infoPath(videoID)
+	unlock := s.lockFiles(metaPath)
+	defer unlock()
 	if info, err := os.Stat(metaPath); err == nil && time.Since(info.ModTime()) < metadataCacheTTL {
 		s.logger.Info("metadata cache hit", slog.String("video_id", videoID))
 		return readSourceMeta(metaPath)
