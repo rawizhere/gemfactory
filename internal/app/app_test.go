@@ -41,10 +41,6 @@ func (c *memConfig) GetAll(context.Context) ([]model.Config, error) {
 	return out, c.err
 }
 
-func (c *memConfig) Set(_ context.Context, key, value string) error {
-	return c.SetMany(context.Background(), map[string]string{key: value})
-}
-
 func (c *memConfig) SetMany(_ context.Context, values map[string]string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -54,7 +50,6 @@ func (c *memConfig) SetMany(_ context.Context, values map[string]string) error {
 	return nil
 }
 
-// testRouter runs updates through the real routes and returns the texts the bot sent.
 func testRouter(t *testing.T, repo *memConfig) (run func(telego.Update), texts func() []string, work *tasks) {
 	t.Helper()
 	var mu sync.Mutex
@@ -81,7 +76,7 @@ func testRouter(t *testing.T, repo *memConfig) (run func(telego.Update), texts f
 	require.NoError(t, err)
 
 	cfg := &config.Config{AdminUsername: "@boss", Timezone: "UTC"}
-	work = newTasks(t.Context())
+	work = newDetachedTasks(t.Context())
 	services := &service.Services{Settings: settings.New(repo)}
 	router := NewRouter(services, cfg, keyboard.NewManager(tg, cfg), logger, tg, nil, work)
 	bh, err := th.NewBotHandler(bot, make(chan telego.Update))
@@ -166,7 +161,7 @@ func TestUpdatesAreDroppedAfterStop(t *testing.T) {
 
 func TestTasksStopCancelsAndWaits(t *testing.T) {
 	parent, cancelParent := context.WithCancel(t.Context())
-	work := newTasks(parent)
+	work := newDetachedTasks(parent)
 	finished := false
 	require.True(t, work.spawn(func(ctx context.Context) {
 		<-ctx.Done()
@@ -181,7 +176,7 @@ func TestTasksStopCancelsAndWaits(t *testing.T) {
 }
 
 func TestTasksStopGivesUpAfterTheTimeout(t *testing.T) {
-	work := newTasks(t.Context())
+	work := newDetachedTasks(t.Context())
 	release := make(chan struct{})
 	defer close(release)
 	work.spawn(func(context.Context) { <-release })
@@ -192,15 +187,15 @@ func TestPollWhileServing(t *testing.T) {
 	waitForEnd := func(ctx context.Context) error { <-ctx.Done(); return nil }
 	bindErr := errors.New("address already in use")
 
-	err := pollWhileServing(t.Context(), newTasks(t.Context()), func() error { return bindErr }, waitForEnd)
+	err := pollWhileServing(t.Context(), newDetachedTasks(t.Context()), func() error { return bindErr }, waitForEnd)
 	require.ErrorIs(t, err, bindErr)
 
 	pollErr := errors.New("bad token")
 	closed := func() error { return http.ErrServerClosed }
-	err = pollWhileServing(t.Context(), newTasks(t.Context()), closed, func(context.Context) error { return pollErr })
+	err = pollWhileServing(t.Context(), newDetachedTasks(t.Context()), closed, func(context.Context) error { return pollErr })
 	require.ErrorIs(t, err, pollErr)
 
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	require.NoError(t, pollWhileServing(ctx, newTasks(t.Context()), closed, waitForEnd))
+	require.NoError(t, pollWhileServing(ctx, newDetachedTasks(t.Context()), closed, waitForEnd))
 }

@@ -80,7 +80,6 @@ func (s *ArtistService) Import(ctx context.Context, byGender map[model.Gender][]
 	skipped = []string{}
 	seen := make(map[string]bool)
 	var models []model.Artist
-	// A name listed under several genders gets the first one in alphabetical order: female, male, mixed.
 	for _, gender := range slices.Sorted(maps.Keys(byGender)) {
 		for _, name := range uniqueNames(byGender[gender]) {
 			key := strings.ToLower(name)
@@ -108,11 +107,6 @@ type ArtistPatch struct {
 	Gender   *model.Gender
 }
 
-// artistPatcher is a repository that changes only the given columns, so parallel edits of other columns survive.
-type artistPatcher interface {
-	Patch(ctx context.Context, id int, name *string, isActive *bool, gender *model.Gender) (*model.Artist, error)
-}
-
 // Update applies the patch and returns the artist, or nil if there is none with this id.
 func (s *ArtistService) Update(ctx context.Context, id int, patch ArtistPatch) (*model.Artist, error) {
 	artist, err := s.repo.GetByID(ctx, id)
@@ -129,18 +123,8 @@ func (s *ArtistService) Update(ctx context.Context, id int, patch ArtistPatch) (
 				return nil, fmt.Errorf("artist %s %w", other.Name, ErrArtistExists)
 			}
 		}
-		artist.Name = *patch.Name
 	}
-	if repo, ok := s.repo.(artistPatcher); ok {
-		return repo.Patch(ctx, id, patch.Name, patch.IsActive, patch.Gender)
-	}
-	if patch.IsActive != nil {
-		artist.IsActive = *patch.IsActive
-	}
-	if patch.Gender != nil {
-		artist.Gender = *patch.Gender
-	}
-	return artist, s.repo.Update(ctx, artist)
+	return s.repo.Patch(ctx, id, patch.Name, patch.IsActive, patch.Gender)
 }
 
 // Deactivate turns off every spelling of the given names.

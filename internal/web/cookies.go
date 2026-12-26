@@ -4,21 +4,18 @@ import (
 	"errors"
 	"net/http"
 	"regexp"
-	"strconv"
 	"strings"
 	"time"
 
 	"golang.org/x/net/publicsuffix"
+
+	"gemfactory/internal/downloader"
 )
 
 var domainRe = regexp.MustCompile(`^[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?(\.[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?)+$`)
 
-const (
-	httpOnlyPrefix = "#HttpOnly_"
-	netscapeHeader = "# Netscape HTTP Cookie File"
-)
+const netscapeHeader = "# Netscape HTTP Cookie File"
 
-// siteBundle maps secondary auth/CDN domains to the primary site domain yt-dlp queries.
 var siteBundle = map[string]string{
 	"youtube.com":      "youtube.com",
 	"youtu.be":         "youtube.com",
@@ -37,44 +34,6 @@ var siteBundle = map[string]string{
 	"tiktokv.com":      "tiktok.com",
 	"tiktokcdn.com":    "tiktok.com",
 	"musical.ly":       "tiktok.com",
-}
-
-type netscapeEntry struct {
-	raw     string
-	domain  string
-	expires time.Time
-}
-
-// parseNetscapeLines extracts cookie entries from tab-separated Netscape content, keeping #HttpOnly_ lines.
-func parseNetscapeLines(content string) []netscapeEntry {
-	var out []netscapeEntry
-	for raw := range strings.SplitSeq(content, "\n") {
-		line := strings.TrimRight(raw, "\r")
-		trimmed := strings.TrimSpace(line)
-		if trimmed == "" {
-			continue
-		}
-		parseLine := trimmed
-		if strings.HasPrefix(parseLine, httpOnlyPrefix) {
-			parseLine = strings.TrimPrefix(parseLine, httpOnlyPrefix)
-		} else if strings.HasPrefix(parseLine, "#") {
-			continue
-		}
-		fields := strings.Split(parseLine, "\t")
-		if len(fields) < 6 {
-			continue
-		}
-		domain := strings.TrimSpace(fields[0])
-		if domain == "" {
-			continue
-		}
-		entry := netscapeEntry{raw: line, domain: domain}
-		if exp, err := strconv.ParseFloat(strings.TrimSpace(fields[4]), 64); err == nil && exp > 0 {
-			entry.expires = time.Unix(int64(exp), 0)
-		}
-		out = append(out, entry)
-	}
-	return out
 }
 
 func effectiveDomain(raw string) string {
@@ -96,11 +55,10 @@ func bundleDomain(etld string) string {
 	return etld
 }
 
-// partitionCookies splits a Netscape export by site bundle so auth helpers stay with their site without cross-site leaks.
 func partitionCookies(content string) (domains []string, bundles map[string]string) {
 	linesByBundle := map[string][]string{}
-	for _, entry := range parseNetscapeLines(content) {
-		etld := effectiveDomain(entry.domain)
+	for _, line := range downloader.SplitNetscape(content) {
+		etld := effectiveDomain(line.Fields[0])
 		if etld == "" {
 			continue
 		}
@@ -108,7 +66,7 @@ func partitionCookies(content string) (domains []string, bundles map[string]stri
 		if _, exists := linesByBundle[key]; !exists {
 			domains = append(domains, key)
 		}
-		linesByBundle[key] = append(linesByBundle[key], entry.raw)
+		linesByBundle[key] = append(linesByBundle[key], line.Raw)
 	}
 	bundles = make(map[string]string, len(linesByBundle))
 	for key, lines := range linesByBundle {
@@ -159,19 +117,19 @@ func (s *Server) listCookies(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
-// cookieHealth summarizes a Netscape cookie file: expired, expiring_soon (within 7 days), valid, session, or empty.
 func cookieHealth(content string, now time.Time) (count int, health string, days int) {
-	entries := parseNetscapeLines(content)
+	entries := downloader.SplitNetscape(content)
 	var minExp, maxExp time.Time
 	for _, c := range entries {
-		if c.expires.IsZero() {
+		exp, err := c.Expires()
+		if err != nil || exp.IsZero() {
 			continue
 		}
-		if minExp.IsZero() || c.expires.Before(minExp) {
-			minExp = c.expires
+		if minExp.IsZero() || exp.Before(minExp) {
+			minExp = exp
 		}
-		if c.expires.After(maxExp) {
-			maxExp = c.expires
+		if exp.After(maxExp) {
+			maxExp = exp
 		}
 	}
 	daysUntil := func(t time.Time) int { return int(t.Sub(now).Hours() / 24) }

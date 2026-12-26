@@ -13,7 +13,6 @@ import (
 	"gemfactory/internal/model"
 )
 
-// testDB connects to the disposable database in TEST_DATABASE_URL; tests write to it, so never point it at real data.
 func testDB(t *testing.T) *Postgres {
 	t.Helper()
 	dsn := os.Getenv("TEST_DATABASE_URL")
@@ -51,7 +50,7 @@ func TestConfigSetManyIsAtomic(t *testing.T) {
 	}
 
 	require.NoError(t, repo.SetMany(t.Context(), map[string]string{"TEST_A": "1", "TEST_B": "2"}))
-	require.NoError(t, repo.Set(t.Context(), "TEST_A", "3"))
+	require.NoError(t, repo.SetMany(t.Context(), map[string]string{"TEST_A": "3"}))
 	require.Equal(t, "3", read()["TEST_A"])
 	require.Equal(t, "2", read()["TEST_B"])
 
@@ -59,7 +58,7 @@ func TestConfigSetManyIsAtomic(t *testing.T) {
 	require.Equal(t, "3", read()["TEST_A"], "a failed batch changes nothing")
 }
 
-func TestArtistUpdateAndPatch(t *testing.T) {
+func TestArtistPatch(t *testing.T) {
 	db := testDB(t)
 	repo := NewArtistRepository(db.db).(*ArtistRepository)
 	name := "Test 100%_" + time.Now().Format(time.RFC3339Nano)
@@ -76,14 +75,12 @@ func TestArtistUpdateAndPatch(t *testing.T) {
 	require.NotZero(t, a.ArtistID)
 	t.Cleanup(func() { _ = repo.Delete(context.Background(), a.ArtistID) })
 
-	old := a
-	a.Gender, a.CreatedAt = model.GenderMixed, time.Time{}
-	require.NoError(t, repo.Update(t.Context(), &a))
-	got, err := repo.GetByID(t.Context(), a.ArtistID)
+	mixed := model.GenderMixed
+	got, err := repo.Patch(t.Context(), a.ArtistID, nil, nil, &mixed)
 	require.NoError(t, err)
 	require.Equal(t, model.GenderMixed, got.Gender)
-	require.True(t, got.UpdatedAt.After(old.UpdatedAt))
-	require.Equal(t, old.CreatedAt, got.CreatedAt)
+	require.True(t, got.UpdatedAt.After(a.UpdatedAt))
+	require.Equal(t, a.CreatedAt, got.CreatedAt)
 
 	off := false
 	got, err = repo.Patch(t.Context(), a.ArtistID, nil, &off, nil)

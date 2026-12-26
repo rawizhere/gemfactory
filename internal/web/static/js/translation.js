@@ -26,29 +26,20 @@ function keyStatus(ctx) {
   return { dot: 'ok', badge: el('span', { class: 'badge on' }, 'Configured') };
 }
 
+function settingCol(ctx, f) {
+  return el('div', { class: 'trans-col' }, [
+    el('div', { class: 'trans-col-head' }, [el('label', { for: `fld-${f.key}` }, f.label), ctx.srcBadge(f.key)]),
+    ctx.buildEditor(f),
+    el('span', { class: 'fld-hint' }, f.hint),
+  ]);
+}
+
 function renderGeneralCard(root, ctx) {
   const card = el('div', { class: 'trans-general-card' });
   const grid = el('div', { class: 'trans-general-grid' });
 
-  const fRu = { key: 'SUBS_SOURCE_PREF_RU', label: 'RU Source Priority', type: 'text', mono: true, placeholder: 'ko, ja, en', hint: 'Preferred source languages' };
-  const colRu = el('div', { class: 'trans-col' });
-  const headRu = el('div', { class: 'trans-col-head' });
-  headRu.appendChild(el('label', { for: `fld-${fRu.key}` }, fRu.label));
-  headRu.appendChild(ctx.srcBadge(fRu.key));
-  colRu.appendChild(headRu);
-  colRu.appendChild(ctx.buildEditor(fRu));
-  colRu.appendChild(el('span', { class: 'fld-hint' }, fRu.hint));
-  grid.appendChild(colRu);
-
-  const fTimeout = { key: 'TRANSLATION_TIMEOUT', label: 'Request Timeout', type: 'number', unit: 'sec', hint: 'Per Gemini request' };
-  const colTimeout = el('div', { class: 'trans-col' });
-  const headTimeout = el('div', { class: 'trans-col-head' });
-  headTimeout.appendChild(el('label', { for: `fld-${fTimeout.key}` }, fTimeout.label));
-  headTimeout.appendChild(ctx.srcBadge(fTimeout.key));
-  colTimeout.appendChild(headTimeout);
-  colTimeout.appendChild(ctx.buildEditor(fTimeout));
-  colTimeout.appendChild(el('span', { class: 'fld-hint' }, fTimeout.hint));
-  grid.appendChild(colTimeout);
+  grid.appendChild(settingCol(ctx, { key: 'SUBS_SOURCE_PREF_RU', label: 'RU Source Priority', type: 'text', mono: true, placeholder: 'ko, ja, en', hint: 'Preferred source languages' }));
+  grid.appendChild(settingCol(ctx, { key: 'TRANSLATION_TIMEOUT', label: 'Request Timeout', type: 'number', unit: 'sec', hint: 'Per Gemini request' }));
 
   const fYouTube = { key: 'SUBS_YOUTUBE_ONLY', label: 'YouTube Auto-translate Only', type: 'bool', hint: 'Skip Gemini' };
   const colYouTube = el('div', { class: 'trans-col' });
@@ -84,7 +75,6 @@ function renderGeminiCard(root, ctx) {
   head.appendChild(titleWrap);
   card.appendChild(head);
 
-  // API key
   const keySection = el('div', { class: 'pipeline-key-section' });
   keySection.appendChild(el('label', { class: 'pipeline-section-title', for: 'fld-GEMINI_API_KEY' }, 'API Key'));
   keySection.appendChild(el('div', { class: 'pipeline-section-desc' }, 'Google AI Studio key. "Check Key" verifies the saved key.'));
@@ -129,7 +119,6 @@ function renderGeminiCard(root, ctx) {
   keySection.appendChild(keyRow);
   card.appendChild(keySection);
 
-  // Model
   const modelSection = el('div', { class: 'pipeline-key-section' });
   const modelHead = el('div', { class: 'fld-label-row' });
   modelHead.appendChild(el('label', { class: 'pipeline-section-title', for: 'fld-GEMINI_MODEL' }, 'Model'));
@@ -213,11 +202,13 @@ async function runTranslationTest(text, resultEl, btn, ctx) {
   btn.textContent = 'Testing...';
   resultEl.textContent = '';
 
-  const body = { text, target_lang: 'ru' };
-  const edited = ctx.edited;
-  if (edited.has('GEMINI_API_KEY')) body.api_key = edited.get('GEMINI_API_KEY');
-  if (edited.has('GEMINI_MODEL')) body.model = edited.get('GEMINI_MODEL');
-  if (edited.has('TRANSLATION_PROMPT')) body.prompt = edited.get('TRANSLATION_PROMPT');
+  const body = {
+    text,
+    target_lang: 'ru',
+    api_key: ctx.editedValue('GEMINI_API_KEY'),
+    model: ctx.editedValue('GEMINI_MODEL'),
+    prompt: ctx.editedValue('TRANSLATION_PROMPT'),
+  };
 
   let res;
   try {

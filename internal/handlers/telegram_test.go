@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -37,7 +38,6 @@ type fakeAPI struct {
 	failing map[string]bool
 }
 
-// fail makes every later call of method return an error.
 func (f *fakeAPI) fail(method string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -81,8 +81,8 @@ func (m memConfig) GetAll(context.Context) ([]model.Config, error) {
 	return out, nil
 }
 
-func (m memConfig) Set(_ context.Context, key, value string) error {
-	m[key] = value
+func (m memConfig) SetMany(_ context.Context, values map[string]string) error {
+	maps.Copy(m, values)
 	return nil
 }
 
@@ -215,7 +215,6 @@ func TestOnlyPlainXLinkTranslatesCaption(t *testing.T) {
 				[]byte(`{"title":"원문","caption":"<b>원문</b>","tweet_text":"원문","items":[{"name":"tw_42_1.jpg"}]}`), 0644))
 			h := NewClipHandlers(base, downloader.NewService(nil, base.Services.Settings, dir, base.Logger), nil)
 
-			// A handler context ends when the handler returns; the job must go on.
 			ctx, cancel := context.WithCancel(context.Background())
 			if msg := privateMessage(text); strings.HasPrefix(text, "/clip") {
 				h.Clip(ctx, msg)

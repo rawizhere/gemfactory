@@ -196,6 +196,27 @@ func TestDetectImplicitClipsTwoVideosWithLang(t *testing.T) {
 	}
 }
 
+func TestNoAndIDAreLanguagesOnlyInCommands(t *testing.T) {
+	const url = "https://youtu.be/DaLioUGhHZo"
+	for text, want := range map[string]string{
+		"no " + url + " 0:10 0:20": "",
+		url + " no 0:10 0:20":      "",
+		url + " 0:10 0:20 No":      "",
+		url + " 0:10 0:20 id":      "",
+		url + " no 0:10 0:20 ru":   "ru",
+		url + " 0:10 0:20 id-ID":   "id-ID",
+	} {
+		reqs := DetectImplicitClips(text)
+		require.Len(t, reqs, 1, text)
+		require.Equal(t, want, reqs[0].SubsLang, text)
+	}
+	for _, lang := range []string{"no", "id"} {
+		reqs, err := ParseRequests([]string{url, "0:10", "0:20", lang}, ModeSubs)
+		require.NoError(t, err)
+		require.Equal(t, lang, reqs[0].SubsLang)
+	}
+}
+
 func TestDetectImplicitClipsFlags(t *testing.T) {
 	cmds := DetectImplicitClips("https://youtu.be/DaLioUGhHZo 0:10 0:20 hq 720p")
 	require.Len(t, cmds, 1)

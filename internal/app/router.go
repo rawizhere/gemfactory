@@ -67,7 +67,6 @@ func (r *Router) RegisterRoutes(bh *th.BotHandler) {
 		bh.HandleMessage(func(ctx *th.Context, m telego.Message) error { handle(ctx, &m); return nil }, th.CommandEqual(command))
 	}
 
-	// Registered after the commands, so they win.
 	bh.Handle(r.handleGrok, th.AnyMessage())
 	bh.Handle(r.handleLinks, th.AnyMessage())
 
@@ -96,21 +95,17 @@ func (r *Router) RegisterRoutes(bh *th.BotHandler) {
 	})
 }
 
-// trackUpdate makes shutdown cancel the handler of an update and wait for it.
 func (r *Router) trackUpdate() th.Handler {
 	return func(ctx *th.Context, update telego.Update) error {
-		if !r.tasks.begin() {
+		tracked, done, ok := r.tasks.track(ctx.Context())
+		if !ok {
 			return nil
 		}
-		defer r.tasks.wg.Done()
-		ctx, cancel := ctx.WithCancel()
-		defer cancel()
-		defer context.AfterFunc(r.tasks.ctx, cancel)()
-		return ctx.Next(update)
+		defer done()
+		return ctx.WithContext(tracked).Next(update)
 	}
 }
 
-// handleGrok answers @grok replies and passes every other message on.
 func (r *Router) handleGrok(ctx *th.Context, update telego.Update) error {
 	mode, question, ok := detectGrokMode(update.Message)
 	if !ok {
@@ -120,7 +115,6 @@ func (r *Router) handleGrok(ctx *th.Context, update telego.Update) error {
 	return nil
 }
 
-// handleLinks starts downloads from private messages without a command: links with timecodes first, then a bare link.
 func (r *Router) handleLinks(ctx *th.Context, update telego.Update) error {
 	m := update.Message
 	if m.Chat.Type != telego.ChatTypePrivate || telegram.MessageCommand(m) != "" {
@@ -151,7 +145,6 @@ func (r *Router) rememberAdmin() th.Handler {
 		p := r.services.Settings
 		switch id, err := p.AdminIDWithStatus(ctx, admin); {
 		case err != nil:
-			// Without the stored ID anyone holding the username could enroll.
 			r.logger.Warn("Failed to read the stored admin", slog.Any("error", err))
 		case id == 0:
 			if err := p.SetAdminIdentity(ctx, m.From.ID, admin); err != nil {

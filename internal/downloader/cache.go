@@ -51,7 +51,7 @@ func writeCacheMarker(outputPath string, m cacheMarker) {
 	if err != nil {
 		return
 	}
-	if err := atomicWrite(markerPath(outputPath), data); err != nil {
+	if err := writeFileAtomic(markerPath(outputPath), data, 0644); err != nil {
 		slog.Warn("failed to write cache marker", "path", markerPath(outputPath), "error", err)
 	}
 }
@@ -161,7 +161,6 @@ func (s *Service) CleanupOnce(ctx context.Context) (int, int64) {
 	return removed, freed
 }
 
-// cleanupMu prevents new leases between this snapshot and the last removal.
 func (s *Service) protectedVideos() map[string]bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -175,19 +174,6 @@ func (s *Service) protectedVideos() map[string]bool {
 		}
 	}
 	return protected
-}
-
-func atomicWrite(path string, data []byte) error {
-	f, err := os.CreateTemp(filepath.Dir(path), ".write-*")
-	if err != nil {
-		return err
-	}
-	defer func() { _ = os.Remove(f.Name()) }()
-	_, err = f.Write(data)
-	if err = errors.Join(err, f.Close()); err != nil {
-		return err
-	}
-	return os.Rename(f.Name(), path)
 }
 
 // retentionPeriod resolves DOWNLOAD_RETENTION_HOURS with DB → env → default (24h) precedence.

@@ -1,4 +1,4 @@
-import { $, $$, el, tableWrap, api, showMsg, exportToCSV, confirmDialog, toast, safeLink, bindRangeSelect, debounce } from './api.js';
+import { $, $$, el, tableWrap, api, showMsg, exportToCSV, confirmDialog, toast, renderReleaseLinks, bindRangeSelect, debounce } from './api.js';
 
 let releases = [];
 let currentPage = 1;
@@ -208,23 +208,7 @@ export function renderReleases() {
     tdTrack.appendChild(el('span', { class: 'muted' }, r.title_track || '—'));
     tr.appendChild(tdTrack);
 
-    const tdLinks = el('td', { class: 'nowrap' });
-    const mvHref = safeLink(r.mv);
-    const spHref = safeLink(r.spotify);
-    let hasLinks = false;
-    if (mvHref) {
-      tdLinks.appendChild(el('a', { href: mvHref, target: '_blank', rel: 'noopener noreferrer' }, 'MV'));
-      hasLinks = true;
-    }
-    if (spHref) {
-      if (hasLinks) tdLinks.appendChild(document.createTextNode(' · '));
-      tdLinks.appendChild(el('a', { href: spHref, target: '_blank', rel: 'noopener noreferrer' }, 'Spotify'));
-      hasLinks = true;
-    }
-    if (!hasLinks) {
-      tdLinks.appendChild(el('span', { class: 'muted' }, '—'));
-    }
-    tr.appendChild(tdLinks);
+    tr.appendChild(renderReleaseLinks(r));
 
     const tdDel = el('td', { class: 'actions-cell' });
     tdDel.appendChild(el('button', {

@@ -31,9 +31,12 @@ func (s *stubArtists) GetAll(context.Context) ([]model.Artist, error) {
 	return out, nil
 }
 
-func (s *stubArtists) Update(_ context.Context, a *model.Artist) error {
-	s.byID[a.ArtistID] = a
-	return nil
+func (s *stubArtists) Patch(_ context.Context, id int, name *string, _ *bool, _ *model.Gender) (*model.Artist, error) {
+	a := s.byID[id]
+	if name != nil {
+		a.Name = *name
+	}
+	return a, nil
 }
 
 func renameArtist(s *Server, id, name string) int {

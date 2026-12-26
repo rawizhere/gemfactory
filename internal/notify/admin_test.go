@@ -24,8 +24,8 @@ type stubConfig struct {
 	err  error
 }
 
-func (c stubConfig) GetAll(context.Context) ([]model.Config, error) { return c.rows, c.err }
-func (c stubConfig) Set(context.Context, string, string) error      { return nil }
+func (c stubConfig) GetAll(context.Context) ([]model.Config, error)   { return c.rows, c.err }
+func (c stubConfig) SetMany(context.Context, map[string]string) error { return nil }
 
 type message struct {
 	ChatID int64  `json:"chat_id"`

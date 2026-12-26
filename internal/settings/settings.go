@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 	"os"
 	"slices"
 	"strconv"
@@ -18,7 +17,7 @@ import (
 
 const (
 	loadTimeout = 10 * time.Second
-	retryDelay  = 2 * time.Second // pause after a failed load, during which readers get the last values
+	retryDelay  = 2 * time.Second
 )
 
 // ErrNoStore is returned by writes on a Provider without a config table.
@@ -33,8 +32,8 @@ type Provider struct {
 
 	mu        sync.Mutex
 	vals      map[string]string
-	version   uint64 // grows with every Invalidate
-	loaded    uint64 // version that vals was read at
+	version   uint64
+	loaded    uint64
 	loading   chan struct{}
 	lastErr   error
 	retryFrom time.Time
@@ -45,7 +44,6 @@ func New(repo model.ConfigRepository) *Provider {
 	return &Provider{repo: repo, retryDelay: retryDelay}
 }
 
-// load returns the current table copy; on error it returns the last known one, nil if there was none.
 func (p *Provider) load(ctx context.Context) (map[string]string, error) {
 	if p == nil || p.repo == nil {
 		return nil, nil
@@ -75,7 +73,6 @@ func (p *Provider) load(ctx context.Context) (map[string]string, error) {
 	}
 }
 
-// reload reads the table once for all waiting readers, without holding the mutex.
 func (p *Provider) reload(ctx context.Context, version uint64, done chan struct{}) {
 	ctx, cancel := context.WithTimeout(ctx, loadTimeout)
 	defer cancel()
@@ -112,11 +109,6 @@ func (p *Provider) Set(ctx context.Context, name, value string) error {
 	return p.SetMany(ctx, map[string]string{name: value})
 }
 
-// batchSetter is a repository that stores several values in one transaction.
-type batchSetter interface {
-	SetMany(ctx context.Context, values map[string]string) error
-}
-
 // SetMany validates and stores the values together, then tells OnChange subscribers once if that worked.
 func (p *Provider) SetMany(ctx context.Context, values map[string]string) error {
 	if p == nil || p.repo == nil {
@@ -136,8 +128,7 @@ func (p *Provider) SetMany(ctx context.Context, values map[string]string) error 
 		checked[name] = v
 	}
 
-	err := p.store(ctx, checked)
-	// A failed write may still have reached the table, so reload in both cases.
+	err := p.repo.SetMany(ctx, checked)
 	p.Invalidate()
 	if err != nil {
 		return err
@@ -147,18 +138,6 @@ func (p *Provider) SetMany(ctx context.Context, values map[string]string) error 
 	p.mu.Unlock()
 	for _, f := range subs {
 		f()
-	}
-	return nil
-}
-
-func (p *Provider) store(ctx context.Context, values map[string]string) error {
-	if repo, ok := p.repo.(batchSetter); ok {
-		return repo.SetMany(ctx, values)
-	}
-	for _, name := range slices.Sorted(maps.Keys(values)) {
-		if err := p.repo.Set(ctx, name, values[name]); err != nil {
-			return err
-		}
 	}
 	return nil
 }

@@ -1,6 +1,7 @@
 package middleware
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"path"
@@ -14,9 +15,10 @@ import (
 	"github.com/mymmrac/telego"
 	th "github.com/mymmrac/telego/telegohandler"
 	"github.com/stretchr/testify/require"
+
+	"gemfactory/internal/telegram"
 )
 
-// chain runs updates through the middlewares and counts those that reach a handler and the answered callbacks.
 func chain(t *testing.T, middlewares ...th.Handler) (run func(telego.Update), handled, answered *atomic.Int32) {
 	t.Helper()
 	handled, answered = &atomic.Int32{}, &atomic.Int32{}
@@ -86,6 +88,28 @@ func TestDroppedCallbackIsStillAnswered(t *testing.T) {
 	run(press(5))
 	require.EqualValues(t, 1, handled.Load())
 	require.EqualValues(t, 2, answered.Load())
+}
+
+func TestHandlerAnswerReplacesTheEmptyOne(t *testing.T) {
+	texts := make(chan string, 2)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body telego.AnswerCallbackQueryParams
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		texts <- body.Text
+		_, _ = w.Write([]byte(`{"ok":true,"result":true}`))
+	}))
+	t.Cleanup(srv.Close)
+	logger := slog.New(slog.DiscardHandler)
+	tg, err := telegram.NewClient("123456789:"+strings.Repeat("a", 35), logger, telego.WithAPIServer(srv.URL))
+	require.NoError(t, err)
+
+	run, _, fallback := chain(t, AnswerCallbacks(logger), func(ctx *th.Context, u telego.Update) error {
+		return tg.AnswerCallbackQuery(ctx, u.CallbackQuery.ID, "Saved", false)
+	})
+	run(press(5))
+	require.Equal(t, "Saved", <-texts)
+	require.Empty(t, texts)
+	require.Zero(t, fallback.Load(), "the middleware must not answer again")
 }
 
 func TestGroupChatterDoesNotSpendTheQuota(t *testing.T) {

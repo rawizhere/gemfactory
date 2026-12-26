@@ -28,7 +28,8 @@ type ArtistRepository interface {
 	GetByID(ctx context.Context, id int) (*Artist, error)
 	GetAll(ctx context.Context) ([]Artist, error)
 	GetActive(ctx context.Context) ([]Artist, error)
-	Update(ctx context.Context, artist *Artist) error
+	// Patch changes only the given (non-nil) columns, so parallel edits of other columns survive; it returns nil if there is no such artist.
+	Patch(ctx context.Context, id int, name *string, isActive *bool, gender *Gender) (*Artist, error)
 	Delete(ctx context.Context, id int) error
 	Upsert(ctx context.Context, artists []Artist) error
 	InsertNew(ctx context.Context, artists []Artist) (int, error)

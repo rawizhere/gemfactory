@@ -398,10 +398,10 @@ func TestUpsertKeepsDistinctAlbums(t *testing.T) {
 	} {
 		repo := &mockReleaseRepo{}
 		tc.stored.ArtistID, tc.stored.Date, tc.scraped.ArtistID, tc.scraped.Date = 1, day, 1, day
-		_, found, err := newUpsertService(repo).upsert(t.Context(), &tc.scraped, []model.Release{tc.stored})
+		_, saved, err := newUpsertService(repo).upsert(t.Context(), &tc.scraped, []model.Release{tc.stored})
 		require.NoError(t, err)
 		require.Len(t, repo.created, tc.created, name)
-		require.Equal(t, tc.created > 0, found, name)
+		require.Equal(t, tc.created > 0, saved, name)
 		require.Empty(t, repo.updated, name)
 	}
 }
@@ -430,9 +430,9 @@ func TestUpsertLeavesInputAloneAndSkipsNoops(t *testing.T) {
 	require.Equal(t, before, rows, "a failed update is not kept in memory")
 
 	repo = &mockReleaseRepo{}
-	_, found, err := newUpsertService(repo).upsert(t.Context(), scraped("aespa"), stored)
+	_, saved, err := newUpsertService(repo).upsert(t.Context(), scraped("aespa"), stored)
 	require.NoError(t, err)
-	require.True(t, found)
+	require.True(t, saved)
 	require.Empty(t, repo.updated, "nothing changed")
 
 	rows, _, err = newUpsertService(repo).upsert(t.Context(), scraped("aespa (Karina)"), stored)
@@ -449,9 +449,9 @@ func TestUpsertReportsFailedDuplicateDelete(t *testing.T) {
 		{ReleaseID: 1, ArtistID: 1, Title: "A", AlbumName: "A", Date: day},
 		{ReleaseID: 2, ArtistID: 1, Title: "A", AlbumName: "A", Date: day},
 	}
-	rows, found, err := newUpsertService(repo).upsert(t.Context(), &model.Release{ArtistID: 1, Title: "A", AlbumName: "A", Date: day}, stored)
+	rows, saved, err := newUpsertService(repo).upsert(t.Context(), &model.Release{ArtistID: 1, Title: "A", AlbumName: "A", Date: day}, stored)
 	require.ErrorIs(t, err, repo.errDelete)
-	require.True(t, found)
+	require.True(t, saved)
 	require.Len(t, rows, 2, "a row that is still in the database stays in memory")
 }
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -222,10 +223,10 @@ func (m *memRepo) GetAll(context.Context) ([]model.Config, error) {
 	return out, nil
 }
 
-func (m *memRepo) Set(_ context.Context, key, value string) error {
+func (m *memRepo) SetMany(_ context.Context, values map[string]string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.vals[key] = value
+	maps.Copy(m.vals, values)
 	return nil
 }
 

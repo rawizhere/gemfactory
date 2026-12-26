@@ -6,7 +6,6 @@ import (
 	"time"
 )
 
-// tasks tracks everything that must finish before the database closes: update handlers, background work and loops.
 type tasks struct {
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -16,13 +15,11 @@ type tasks struct {
 	wg     sync.WaitGroup
 }
 
-// newTasks ignores the cancellation of parent, so running work ends only when stop is called.
-func newTasks(parent context.Context) *tasks {
-	ctx, cancel := context.WithCancel(context.WithoutCancel(parent))
+func newDetachedTasks(values context.Context) *tasks {
+	ctx, cancel := context.WithCancel(context.WithoutCancel(values))
 	return &tasks{ctx: ctx, cancel: cancel}
 }
 
-// begin registers one piece of work, which must call wg.Done; it reports false after stop.
 func (t *tasks) begin() bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -31,6 +28,19 @@ func (t *tasks) begin() bool {
 	}
 	t.wg.Add(1)
 	return true
+}
+
+func (t *tasks) track(ctx context.Context) (tracked context.Context, done func(), ok bool) {
+	if !t.begin() {
+		return nil, nil, false
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	unlink := context.AfterFunc(t.ctx, cancel)
+	return ctx, func() {
+		unlink()
+		cancel()
+		t.wg.Done()
+	}, true
 }
 
 func (t *tasks) spawn(work func(ctx context.Context)) bool {
@@ -44,7 +54,6 @@ func (t *tasks) spawn(work func(ctx context.Context)) bool {
 	return true
 }
 
-// stop refuses new work, cancels the running work and reports whether it finished within timeout.
 func (t *tasks) stop(timeout time.Duration) bool {
 	t.mu.Lock()
 	t.closed = true

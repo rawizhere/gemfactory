@@ -38,8 +38,8 @@ type Service struct {
 
 	cleanupMu     sync.Mutex
 	leases        map[string]int
-	base          context.Context
-	cancel        context.CancelFunc
+	shutdownCtx   context.Context
+	stop          context.CancelFunc
 	fileLocks     [128]sync.Mutex
 	translatePost func(ctx context.Context, cfg translate.Config, text, lang string) (string, error)
 }
@@ -58,7 +58,7 @@ func NewService(cookies model.CookieRepository, cfg *settings.Provider, dataDir 
 		leases:        make(map[string]int),
 		translatePost: translate.Post,
 	}
-	s.base, s.cancel = context.WithCancel(context.Background())
+	s.shutdownCtx, s.stop = context.WithCancel(context.Background())
 	s.cond = sync.NewCond(&s.mu)
 	cfg.OnChange(s.wakeQueue)
 	return s
@@ -125,12 +125,10 @@ func (s *Service) Submit(ctx context.Context, req ClipRequest, w Watcher) error 
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := s.base.Err(); err != nil {
+	if err := s.shutdownCtx.Err(); err != nil {
 		return err
 	}
-	opts := s.GetEncodeOptions(ctx, req.SubsLang != "")
-	cfg := translate.ResolveConfig(ctx, s.cfg)
-	variant := fmt.Sprintf("-%x", sha256.Sum256([]byte(fmt.Sprintf("%#v/%t/%q/%q/%q/%t/%t", opts, cfg.YouTubeOnly, cfg.Model, cfg.Prompt, cfg.SourcePrefRU, req.Shorts, req.NoDesc))))[:17]
+	variant := settingsHash(s.GetEncodeOptions(ctx, req.SubsLang != ""), translate.ResolveConfig(ctx, s.cfg), req)
 	id := clipName(videoID, req, startMs, endMs) + variant
 	s.cleanupMu.Lock()
 	defer s.cleanupMu.Unlock()
@@ -153,15 +151,23 @@ func (s *Service) Submit(ctx context.Context, req ClipRequest, w Watcher) error 
 		defer s.releaseLease(videoID)
 		ctx, cancel := context.WithCancel(ctx)
 		defer cancel()
-		stop := context.AfterFunc(s.base, cancel)
+		stop := context.AfterFunc(s.shutdownCtx, cancel)
 		defer stop()
 		s.run(ctx, j)
 	}()
 	return nil
 }
 
+func settingsHash(opts EncodeOptions, cfg translate.Config, req ClipRequest) string {
+	h := sha256.New()
+	_, _ = fmt.Fprintf(h, "%q/%q/%q/%d", opts.CRF, opts.Preset, opts.AudioBitrate, opts.MaxFileMB)
+	_, _ = fmt.Fprintf(h, "/%t/%q/%q/%q", cfg.YouTubeOnly, cfg.Model, cfg.Prompt, cfg.SourcePrefRU)
+	_, _ = fmt.Fprintf(h, "/%t/%t", req.Shorts, req.NoDesc)
+	return fmt.Sprintf("-%x", h.Sum(nil)[:8])
+}
+
 // Shutdown cancels running downloads and wakes queued jobs.
-func (s *Service) Shutdown() { s.cancel() }
+func (s *Service) Shutdown() { s.stop() }
 
 func (s *Service) releaseLease(id string) {
 	s.mu.Lock()
@@ -566,7 +572,6 @@ func (s *Service) telegramFileLimitBytes(ctx context.Context) int64 {
 	return int64(s.cfg.Int(ctx, settings.TGFileLimitMB)) << 20
 }
 
-// checkFullAudioLength rejects a full track that cannot fit the upload limit at 192 kbps.
 func checkFullAudioLength(durationSec float64, limitBytes int64) error {
 	if durationSec <= 0 {
 		return userError("video length is unknown (live stream?). Add start and end times")

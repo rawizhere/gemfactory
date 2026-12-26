@@ -1,4 +1,4 @@
-import { $, el, tableWrap, api, toast, confirmDialog } from './api.js';
+import { $, el, tableWrap, api, bindRovingTabs, toast, confirmDialog } from './api.js';
 import { render as renderTranslation } from './translation.js';
 
 const FIELD = (key, label, type, opts = {}) => ({ key, label, type, ...opts });
@@ -71,7 +71,7 @@ const SECTIONS = [
 
 const state = {
   entries: new Map(),
-  edited: new Map(), // key -> raw editor string while unsaved
+  edited: new Map(),
   system: [],
   active: 'downloads',
 };
@@ -309,7 +309,7 @@ function renderTextEditor(root, { key, title, desc, mono = false, collapsed = fa
 
 function translationCtx() {
   return {
-    edited: state.edited,
+    editedValue: (key) => state.edited.get(key),
     entryOf,
     effectiveValue,
     setEdit,
@@ -375,6 +375,7 @@ function renderSubtabs() {
       role: 'tab',
       'aria-selected': String(active),
       'aria-controls': 'settings-body',
+      'data-section': s.id,
       tabindex: active ? '0' : '-1',
     }, s.title);
     b.addEventListener('click', () => selectSubtab(s.id));
@@ -390,7 +391,6 @@ export async function loadConfig() {
     const data = await api('GET', '/api/settings', undefined, { signal: controller.signal });
     state.entries = new Map(data.settings.map((e) => [e.key, e]));
     state.system = data.system || [];
-    // Drop edited entries that already match the server's saved value.
     for (const [k, v] of state.edited.entries()) {
       if (String(v) === String(entryOf(k).value ?? '')) {
         state.edited.delete(k);
@@ -410,7 +410,7 @@ export async function loadConfig() {
 
 function validateEdits() {
   for (const [key, raw] of state.edited.entries()) {
-    if (raw === '') continue; // empty resets to default
+    if (raw === '') continue;
     const e = entryOf(key);
     if (e.min !== undefined || e.max !== undefined) {
       const n = Number(raw);
@@ -453,25 +453,12 @@ async function saveChanges() {
   }
 }
 
-// openSection selects the target subtab before the Settings tab is shown.
 export function openSection(id) {
   if (SECTIONS.some((s) => s.id === id)) state.active = id;
 }
 
 export function initSettings() {
-  $('#settings-subtabs')?.addEventListener('keydown', (e) => {
-    const idx = SECTIONS.findIndex((s) => s.id === state.active);
-    if (idx < 0) return;
-    const next = {
-      ArrowRight: (idx + 1) % SECTIONS.length,
-      ArrowLeft: (idx - 1 + SECTIONS.length) % SECTIONS.length,
-      Home: 0,
-      End: SECTIONS.length - 1,
-    }[e.key];
-    if (next === undefined) return;
-    e.preventDefault();
-    selectSubtab(SECTIONS[next].id, true);
-  });
+  bindRovingTabs($('#settings-subtabs'), (tab) => selectSubtab(tab.dataset.section, true));
 
   $('#settings-save-btn')?.addEventListener('click', saveChanges);
   $('#settings-revert-btn')?.addEventListener('click', () => {

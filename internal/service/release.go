@@ -24,7 +24,7 @@ type ReleaseService struct {
 	logger     *slog.Logger
 	mu         sync.Mutex
 	lastParse  atomic.Pointer[ParseResult]
-	loc        *time.Location // nil means the process time zone
+	loc        *time.Location
 }
 
 // SetLocation sets the time zone that decides the current month; call it before the service is used.
@@ -37,7 +37,6 @@ func (s *ReleaseService) now() time.Time {
 	return time.Now().In(s.loc)
 }
 
-// errInvalidRelease marks scraped data that cannot be stored, as opposed to a database failure.
 var errInvalidRelease = errors.New("invalid release")
 
 // ErrParseRunning means another scraper run holds the lock; the new run did nothing.
@@ -91,7 +90,6 @@ func resolveMonth(query string, now time.Time) (month string, year int) {
 	return month, nearestYear(model.MonthNumber(month), now)
 }
 
-// monthRange returns the first and last day of a month given by its English name.
 func monthRange(month string, year int) (start, end time.Time, err error) {
 	number := model.MonthNumber(month)
 	if number == 0 || year <= 0 {
@@ -139,9 +137,7 @@ var genericTitles = []string{
 	"mv", "audio", "video",
 }
 
-// upsert matches release against the artist's existing rows in memory and returns the resulting rows, leaving existing as it was.
-// found is false when the release was dropped: a placeholder, or a row the database already has hidden.
-func (s *ReleaseService) upsert(ctx context.Context, release *model.Release, existing []model.Release) (rows []model.Release, found bool, err error) {
+func (s *ReleaseService) upsert(ctx context.Context, release *model.Release, existing []model.Release) (rows []model.Release, saved bool, err error) {
 	release.Title = CleanReleaseTitle(release.Title)
 	release.AlbumName = CleanReleaseTitle(release.AlbumName)
 	release.TitleTrack = CleanReleaseTitle(release.TitleTrack)
@@ -326,7 +322,6 @@ func (s *ReleaseService) ParseReleasesForYears(ctx context.Context, years []int)
 	return s.recordParse(total, errors.Join(errs...))
 }
 
-// parseReleases saves the scraped releases of active artists. All of them must fall between start and end, both inclusive.
 func (s *ReleaseService) parseReleases(ctx context.Context, releases iter.Seq2[scraper.Release, error], start, end time.Time) (int, error) {
 	period := []any{slog.String("from", start.Format(time.DateOnly)), slog.String("to", end.Format(time.DateOnly))}
 	s.logger.Info("Starting to parse releases", period...)
@@ -341,7 +336,6 @@ func (s *ReleaseService) parseReleases(ctx context.Context, releases iter.Seq2[s
 	if err != nil {
 		return 0, fmt.Errorf("failed to load existing releases: %w", err)
 	}
-	// Rows per artist stay in sync as the run saves releases.
 	existing := make(map[int][]model.Release)
 	for _, r := range stored {
 		existing[r.ArtistID] = append(existing[r.ArtistID], r)

@@ -21,7 +21,6 @@ import (
 const migrationsTableName = "schema_migrations"
 
 const (
-	// migrateTimeout bounds the whole run; it stops between migrations, never inside one.
 	migrateTimeout = 5 * time.Minute
 	// migrateLockTimeout must outlast the session lock_timeout, so Postgres gives up first and frees the connection.
 	migrateLockTimeout = 2 * time.Minute
@@ -65,7 +64,12 @@ func Migrate(ctx context.Context, sqldb *sql.DB, logger *slog.Logger) error {
 	m.Log = &slogMigrateLogger{logger: logger}
 	m.LockTimeout = migrateLockTimeout
 
-	stop := context.AfterFunc(ctx, func() { m.GracefulStop <- true })
+	stop := context.AfterFunc(ctx, func() {
+		select {
+		case m.GracefulStop <- true:
+		default:
+		}
+	})
 	defer stop()
 
 	err = m.Up()
@@ -95,7 +99,6 @@ func dirtyError(version int) error {
 	return fmt.Errorf("migration %d failed halfway earlier: repair the schema, then fix gemfactory.%s by hand", version, migrationsTableName)
 }
 
-// discard closes conn for good, because migrations leave session settings such as search_path behind.
 func discard(conn *sql.Conn) {
 	_ = conn.Raw(func(any) error { return driver.ErrBadConn })
 	_ = conn.Close()

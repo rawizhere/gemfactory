@@ -45,23 +45,6 @@ func (r *ArtistRepository) GetActive(ctx context.Context) ([]model.Artist, error
 	return artists, nil
 }
 
-// Update saves the editable columns of artist and refreshes its UpdatedAt.
-func (r *ArtistRepository) Update(ctx context.Context, artist *model.Artist) error {
-	_, err := r.db.NewUpdate().
-		Model(artist).
-		Column("name", "gender", "is_active").
-		Set("updated_at = CURRENT_TIMESTAMP").
-		WherePK().
-		Returning("updated_at").
-		Exec(ctx)
-
-	if err != nil {
-		return fmt.Errorf("failed to update artist: %w", err)
-	}
-
-	return nil
-}
-
 // Patch changes only the given (non-nil) columns and returns the resulting row, or nil if the artist does not exist.
 func (r *ArtistRepository) Patch(ctx context.Context, id int, name *string, isActive *bool, gender *model.Gender) (*model.Artist, error) {
 	q := r.db.NewUpdate().

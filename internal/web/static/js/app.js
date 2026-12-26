@@ -1,4 +1,4 @@
-import { $, $$, el, api, initToasts } from './api.js';
+import { $, $$, el, api, bindRovingTabs, initToasts } from './api.js';
 import { initArtists, loadArtists, setArtistSelectCallback, setArtistsChangedCallback, setReleaseCounts } from './artists.js';
 import { initReleases, loadReleases, filterByArtist, setReleasesLoadedCallback, computeReleaseCounts } from './releases.js';
 import { initSchedule, renderSchedule } from './schedule.js';
@@ -6,7 +6,6 @@ import { initCookies, loadCookies, setCookiesChangedCallback } from './cookies.j
 import { initSettings, loadConfig, openSection, setKeyRejectedHandlers } from './settings.js';
 import { initPalette, setPaletteTabCallback } from './palette.js';
 
-// Shared Gemini key status across header warnings and settings.
 let keyRejected = false;
 let lastWarnings = [];
 let statsController = null;
@@ -88,21 +87,7 @@ function initNavigation() {
     btn.addEventListener('click', () => switchTab(btn.dataset.tab));
   });
 
-  $('nav[role=tablist]')?.addEventListener('keydown', (e) => {
-    const tabs = [...$$('nav[role=tablist] button')];
-    const i = tabs.indexOf(document.activeElement);
-    if (i < 0) return;
-    const next = {
-      ArrowRight: (i + 1) % tabs.length,
-      ArrowLeft: (i - 1 + tabs.length) % tabs.length,
-      Home: 0,
-      End: tabs.length - 1,
-    }[e.key];
-    if (next === undefined) return;
-    e.preventDefault();
-    tabs[next].focus();
-    switchTab(tabs[next].dataset.tab);
-  });
+  bindRovingTabs($('nav[role=tablist]'), (tab) => switchTab(tab.dataset.tab));
 
   setArtistSelectCallback((artistName) => {
     switchTab('releases');
@@ -181,7 +166,6 @@ document.addEventListener('DOMContentLoaded', async () => {
   initCookies();
   initSettings();
 
-  // Load initial data in parallel without double-rendering schedule or stats.
   await Promise.all([loadReleases({ silent: true }), loadArtists(), checkGeminiKey()]);
   setReleaseCounts(computeReleaseCounts());
   renderSchedule();

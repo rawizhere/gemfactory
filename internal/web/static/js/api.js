@@ -58,7 +58,6 @@ export function downloadBlob(filename, blob) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-// bindRangeSelect enables Shift-click range selection on checkboxes inside container.
 export function bindRangeSelect(container, onUpdate) {
   let lastIndex = -1;
   container.addEventListener('click', (e) => {
@@ -77,6 +76,36 @@ export function bindRangeSelect(container, onUpdate) {
     onUpdate?.();
   });
   return { reset() { lastIndex = -1; } };
+}
+
+// bindRovingTabs moves focus between the tabs of tablist with the arrow, Home and End keys and calls onSelect with the new tab.
+export function bindRovingTabs(tablist, onSelect) {
+  tablist?.addEventListener('keydown', (e) => {
+    const tabs = [...tablist.querySelectorAll('[role=tab]')];
+    const i = tabs.indexOf(document.activeElement);
+    if (i < 0) return;
+    const next = {
+      ArrowRight: (i + 1) % tabs.length,
+      ArrowLeft: (i - 1 + tabs.length) % tabs.length,
+      Home: 0,
+      End: tabs.length - 1,
+    }[e.key];
+    if (next === undefined) return;
+    e.preventDefault();
+    tabs[next].focus();
+    onSelect(tabs[next]);
+  });
+}
+
+export function renderReleaseLinks(r) {
+  const td = el('td', { class: 'nowrap' });
+  [['MV', safeLink(r.mv)], ['Spotify', safeLink(r.spotify)]].forEach(([label, href]) => {
+    if (!href) return;
+    if (td.hasChildNodes()) td.appendChild(document.createTextNode(' · '));
+    td.appendChild(el('a', { href, target: '_blank', rel: 'noopener noreferrer' }, label));
+  });
+  if (!td.hasChildNodes()) td.appendChild(el('span', { class: 'muted' }, '—'));
+  return td;
 }
 
 let tableCaptionSeq = 0;

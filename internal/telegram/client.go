@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -34,7 +35,6 @@ type Client struct {
 	logger *slog.Logger
 }
 
-// slogLogger routes telego internal logs into slog with the bot token redacted.
 type slogLogger struct {
 	l        *slog.Logger
 	redactor *strings.Replacer
@@ -55,7 +55,6 @@ func (z slogLogger) Errorf(format string, args ...any) {
 	z.l.Error(z.redact(fmt.Sprintf(format, args...)))
 }
 
-// retryCaller retries an API call once on transient failures or 429 RetryAfter; streaming uploads are not retried.
 type retryCaller struct {
 	next telegoapi.Caller
 	log  *slog.Logger
@@ -201,9 +200,24 @@ func (c *Client) SendMessageRaw(ctx context.Context, chatID int64, text string, 
 	return c.bot.SendMessage(ctx, params)
 }
 
-func (c *Client) AnswerCallbackQuery(ctx context.Context, queryID string, text string) error {
-	params := &telego.AnswerCallbackQueryParams{CallbackQueryID: queryID, Text: text}
-	return c.bot.AnswerCallbackQuery(ctx, params)
+type callbackAnswerKey struct{}
+
+// TrackCallbackAnswer returns a context in which a successful AnswerCallbackQuery sets answered.
+func TrackCallbackAnswer(ctx context.Context) (tracked context.Context, answered *atomic.Bool) {
+	answered = &atomic.Bool{}
+	return context.WithValue(ctx, callbackAnswerKey{}, answered), answered
+}
+
+// AnswerCallbackQuery stops the button from spinning and shows text as a toast, or as an alert if showAlert is set.
+func (c *Client) AnswerCallbackQuery(ctx context.Context, queryID, text string, showAlert bool) error {
+	params := &telego.AnswerCallbackQueryParams{CallbackQueryID: queryID, Text: text, ShowAlert: showAlert}
+	if err := c.bot.AnswerCallbackQuery(ctx, params); err != nil {
+		return err
+	}
+	if answered, ok := ctx.Value(callbackAnswerKey{}).(*atomic.Bool); ok {
+		answered.Store(true)
+	}
+	return nil
 }
 
 // SendTyping shows the "typing…" status; failures are only logged.
@@ -361,7 +375,6 @@ func openUpload(filePath string, onProgress UploadProgressCallback) (*os.File, t
 	return f, f, nil
 }
 
-// asyncProgress wraps a callback so slow Telegram edits never block the multipart file reader.
 func asyncProgress(cb UploadProgressCallback) (UploadProgressCallback, func()) {
 	if cb == nil {
 		return nil, func() {}
@@ -588,8 +601,6 @@ func (c *Client) AnswerWidgetQuery(ctx context.Context, params *telego.AnswerWid
 
 var htmlTagRe = regexp.MustCompile(`</?([a-zA-Z][a-zA-Z0-9]*)[^>]*/?>`)
 
-// splitMessage splits text into chunks under the length limit (including long single lines),
-// keeping every chunk valid HTML with full opening tags preserved across chunk boundaries.
 func splitMessage(text string, limit int) []string {
 	if len(text) <= limit {
 		return []string{text}
@@ -612,7 +623,6 @@ func splitMessage(text string, limit int) []string {
 				cut := strings.LastIndexAny(line[:limit], " ,;")
 				if cut <= 0 {
 					cut = limit
-					// Avoid splitting inside a UTF-8 rune.
 					for cut > 0 && line[cut]&0xC0 == 0x80 {
 						cut--
 					}

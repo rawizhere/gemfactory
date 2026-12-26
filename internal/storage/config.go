@@ -33,16 +33,11 @@ func (r *ConfigRepository) GetAll(ctx context.Context) ([]model.Config, error) {
 	return configs, nil
 }
 
-func (r *ConfigRepository) Set(ctx context.Context, key, value string) error {
-	return r.SetMany(ctx, map[string]string{key: value})
-}
-
 // SetMany stores all values or, on error, none of them.
 func (r *ConfigRepository) SetMany(ctx context.Context, values map[string]string) error {
 	if len(values) == 0 {
 		return nil
 	}
-	// Sorted keys give concurrent writers the same lock order.
 	configs := make([]model.Config, 0, len(values))
 	for _, key := range slices.Sorted(maps.Keys(values)) {
 		configs = append(configs, model.Config{Key: key, Value: values[key]})

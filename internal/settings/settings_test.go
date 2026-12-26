@@ -29,8 +29,8 @@ func (r *countingRepo) GetAll(context.Context) ([]model.Config, error) {
 	return out, nil
 }
 
-func (r *countingRepo) Set(_ context.Context, key, value string) error {
-	r.values[key] = value
+func (r *countingRepo) SetMany(_ context.Context, values map[string]string) error {
+	maps.Copy(r.values, values)
 	return nil
 }
 
@@ -136,7 +136,6 @@ func TestProxyIsMasked(t *testing.T) {
 	require.True(t, YTDLPProxy.Masked)
 }
 
-// slowRepo blocks GetAll until gate is closed or receives.
 type slowRepo struct {
 	model.ConfigRepository
 	gate  chan struct{}

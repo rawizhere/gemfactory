@@ -187,7 +187,7 @@ func (y *ytdlp) savePages(ctx context.Context, url, dir, cookie string) error {
 
 func (y *ytdlp) downloadPostVideo(ctx context.Context, info json.RawMessage, base, cookie string) (string, error) {
 	infoPath := base + ".info.json"
-	if err := atomicWrite(infoPath, info); err != nil {
+	if err := writeFileAtomic(infoPath, info, 0644); err != nil {
 		return "", err
 	}
 	args := append(y.baseArgs(ctx, cookie),

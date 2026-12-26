@@ -350,7 +350,9 @@ func DetectImplicitClips(text string) []ClipRequest {
 	if text == "" || strings.HasPrefix(text, "/") {
 		return nil
 	}
-	fields := strings.Fields(parenLinkPattern.ReplaceAllString(text, " "))
+	fields := slices.DeleteFunc(strings.Fields(parenLinkPattern.ReplaceAllString(text, " ")), func(f string) bool {
+		return strings.EqualFold(f, "no") || strings.EqualFold(f, "id")
+	})
 	var reqs []ClipRequest
 	lang := ""
 	for i := 0; i < len(fields); {

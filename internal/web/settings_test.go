@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"log/slog"
+	"maps"
 
 	"github.com/stretchr/testify/require"
 
@@ -27,8 +28,8 @@ func (s *stubConfigs) GetAll(_ context.Context) ([]model.Config, error) {
 	return out, nil
 }
 
-func (s *stubConfigs) Set(_ context.Context, key, value string) error {
-	s.values[key] = value
+func (s *stubConfigs) SetMany(_ context.Context, values map[string]string) error {
+	maps.Copy(s.values, values)
 	return nil
 }
 

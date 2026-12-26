@@ -1,4 +1,4 @@
-import { $, el, tableWrap, safeLink, debounce } from './api.js';
+import { $, el, tableWrap, renderReleaseLinks, debounce } from './api.js';
 import { getReleasesList } from './releases.js';
 import { getArtistsList } from './artists.js';
 
@@ -119,23 +119,7 @@ export function renderSchedule() {
     }
     tr.appendChild(tdTrack);
 
-    const tdLinks = el('td', { class: 'nowrap' });
-    const mvHref = safeLink(r.mv);
-    const spHref = safeLink(r.spotify);
-    let hasLinks = false;
-    if (mvHref) {
-      tdLinks.appendChild(el('a', { href: mvHref, target: '_blank', rel: 'noopener noreferrer' }, 'MV'));
-      hasLinks = true;
-    }
-    if (spHref) {
-      if (hasLinks) tdLinks.appendChild(document.createTextNode(' · '));
-      tdLinks.appendChild(el('a', { href: spHref, target: '_blank', rel: 'noopener noreferrer' }, 'Spotify'));
-      hasLinks = true;
-    }
-    if (!hasLinks) {
-      tdLinks.appendChild(el('span', { class: 'muted' }, '—'));
-    }
-    tr.appendChild(tdLinks);
+    tr.appendChild(renderReleaseLinks(r));
 
     tbody.appendChild(tr);
   });
@@ -146,7 +130,6 @@ export function renderSchedule() {
   scrollToToday(wrap);
 }
 
-// scrollToToday places today's (or the next upcoming) release near the top with one earlier row for context.
 function scrollToToday(wrap) {
   const rows = [...wrap.querySelectorAll('tbody tr')];
   const idx = rows.findIndex((tr) => !tr.classList.contains('is-past'));
