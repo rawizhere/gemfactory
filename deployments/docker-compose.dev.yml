@@ -32,11 +32,14 @@ services:
       BOT_TOKEN: ${BOT_TOKEN}
       ADMIN_USERNAME: ${ADMIN_USERNAME}
       WEB_PORT: 9090
-      LOG_LEVEL: ${LOG_LEVEL:-debug}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      TZ: ${TIMEZONE:-Europe/Moscow}
       # PO token provider for yt-dlp
       BGUTIL_POT_URL: http://bgutil-pot:4416
+    init: true
+    stop_grace_period: 30s
     ports:
-      - "9095:9090"
+      - "127.0.0.1:9095:9090"
     volumes:
       - app_test_data:/app/data
     restart: unless-stopped
