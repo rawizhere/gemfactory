@@ -7,8 +7,10 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/cookiejar"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -144,8 +146,30 @@ func fetchTimedtext(ctx context.Context, rawURL, cookieFile string) ([]byte, err
 
 	if cookieFile != "" {
 		if data, err := os.ReadFile(cookieFile); err == nil {
-			for _, c := range ParseNetscapeCookies(string(data)) {
-				req.AddCookie(c)
+			if jar, err := cookiejar.New(nil); err == nil {
+				now := time.Now()
+				for _, c := range ParseNetscapeCookies(string(data)) {
+					if !c.Expires.IsZero() && c.Expires.Before(now) {
+						continue
+					}
+					scheme := "https"
+					if !c.Secure {
+						scheme = "http"
+					}
+					domain := strings.TrimPrefix(c.Domain, ".")
+					if domain == "" {
+						continue
+					}
+					path := c.Path
+					if path == "" {
+						path = "/"
+					}
+					cu := &url.URL{Scheme: scheme, Host: domain, Path: path}
+					jar.SetCookies(cu, []*http.Cookie{c})
+				}
+				for _, c := range jar.Cookies(req.URL) {
+					req.AddCookie(c)
+				}
 			}
 		}
 	}
@@ -158,7 +182,8 @@ func fetchTimedtext(ctx context.Context, rawURL, cookieFile string) ([]byte, err
 
 	switch resp.StatusCode {
 	case http.StatusOK:
-		return io.ReadAll(resp.Body)
+		const maxSubtitleBytes = 10 << 20
+		return io.ReadAll(io.LimitReader(resp.Body, maxSubtitleBytes))
 	case http.StatusTooManyRequests:
 		return nil, fmt.Errorf("HTTP %d: %w", resp.StatusCode, errRateLimited)
 	}
@@ -183,10 +208,31 @@ func (t *timedtext) download(ctx context.Context, rawURL, cookieFile, outPath st
 	return lastErr
 }
 
+func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".tmp-*")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	defer func() { _ = os.Remove(tmpPath) }()
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Chmod(perm); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmpPath, path)
+}
+
 func trySubtitleFetch(ctx context.Context, rawURL, pot, cookieFile, outPath string) error {
 	vttBody, err := fetchTimedtext(ctx, buildTimedtextURL(rawURL, pot, "vtt"), cookieFile)
 	if err == nil && isVTT(vttBody) {
-		return os.WriteFile(outPath, vttBody, 0644)
+		return writeFileAtomic(outPath, vttBody, 0644)
 	}
 	body, jerr := fetchTimedtext(ctx, buildTimedtextURL(rawURL, pot, "json3"), cookieFile)
 	vtt, cerr := json3ToVTT(body)
@@ -200,7 +246,7 @@ func trySubtitleFetch(ctx context.Context, rawURL, pot, cookieFile, outPath stri
 	case cerr != nil:
 		return fmt.Errorf("invalid vtt content: %s (%v): %w", truncate(string(vttBody), 200), cerr, errSubsNotServed)
 	}
-	return os.WriteFile(outPath, vtt, 0644)
+	return writeFileAtomic(outPath, vtt, 0644)
 }
 
 func withTranslationLang(rawURL, lang string) string {

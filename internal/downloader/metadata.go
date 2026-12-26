@@ -22,6 +22,7 @@ type SubtitleTrack struct {
 }
 
 type SourceMeta struct {
+	raw               []byte
 	ID                string                     `json:"id"`
 	Title             string                     `json:"title"`
 	AltTitle          string                     `json:"alt_title"`
@@ -121,12 +122,21 @@ func (s *Service) infoPath(videoID string) string {
 }
 
 func (s *Service) ExtractMetadata(ctx context.Context, url, videoID, cookieFile string) (*SourceMeta, error) {
+	src, err := ParseMediaURL(url)
+	if err != nil {
+		return nil, err
+	}
+	if src.ID != videoID {
+		return nil, fmt.Errorf("video ID mismatch")
+	}
+	url = src.CanonicalURL
 	metaPath := s.infoPath(videoID)
 	unlock := s.lockFiles(metaPath)
 	defer unlock()
 	if info, err := os.Stat(metaPath); err == nil && time.Since(info.ModTime()) < metadataCacheTTL {
-		s.logger.Info("metadata cache hit", slog.String("video_id", videoID))
-		return readSourceMeta(metaPath)
+		if meta, err := readSourceMeta(metaPath); err == nil {
+			return meta, nil
+		}
 	}
 
 	s.logger.Info("metadata extraction starting", slog.String("url", url), slog.String("video_id", videoID))
@@ -138,10 +148,21 @@ func (s *Service) ExtractMetadata(ctx context.Context, url, videoID, cookieFile 
 			slog.Duration("elapsed", time.Since(start)))
 	}()
 
-	if err := s.ytdlp.writeInfo(ctx, url, strings.TrimSuffix(metaPath, ".info.json"), cookieFile); err != nil {
+	dir, err := os.MkdirTemp(filepath.Dir(metaPath), ".metadata-*")
+	if err != nil {
 		return nil, err
 	}
-	return readSourceMeta(metaPath)
+	defer func() { _ = os.RemoveAll(dir) }()
+	base := filepath.Join(dir, "source")
+	if err := s.ytdlp.writeInfo(ctx, url, base, cookieFile); err != nil {
+		return nil, err
+	}
+	path := base + ".info.json"
+	meta, err := readSourceMeta(path)
+	if err != nil {
+		return nil, err
+	}
+	return meta, os.Rename(path, metaPath)
 }
 
 func readSourceMeta(path string) (*SourceMeta, error) {
@@ -153,5 +174,9 @@ func readSourceMeta(path string) (*SourceMeta, error) {
 	if err := json.Unmarshal(data, &meta); err != nil {
 		return nil, fmt.Errorf("parse info.json: %w", err)
 	}
+	if meta.ID == "" {
+		return nil, fmt.Errorf("missing metadata ID")
+	}
+	meta.raw = data
 	return &meta, nil
 }

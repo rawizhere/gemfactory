@@ -58,7 +58,7 @@ func TestParseRequestsQualityFlags(t *testing.T) {
 }
 
 func TestParseRequestsNoDesc(t *testing.T) {
-	reqs, err := ParseRequests([]string{"https://www.tiktok.com/@u/video/123", "nodesc"}, ModeSubs)
+	reqs, err := ParseRequests([]string{"https://www.tiktok.com/@u/video/123", "nodesc"}, ModeClip)
 	require.NoError(t, err)
 	require.True(t, reqs[0].NoDesc, "nodesc not parsed: %+v", reqs)
 	require.True(t, reqs[0].Shorts)
@@ -111,11 +111,16 @@ func TestParseRequestsModes(t *testing.T) {
 }
 
 func TestParseRequestsShorts(t *testing.T) {
-	reqs, err := ParseRequests([]string{"https://www.youtube.com/shorts/abc123XYZ_-"}, ModeSubs)
+	reqs, err := ParseRequests([]string{"https://www.youtube.com/shorts/abc123XYZ_-"}, ModeClip)
 	require.NoError(t, err)
 	require.True(t, reqs[0].Shorts, "shorts URL not detected")
 	require.Len(t, reqs, 1, "expected 1 empty interval for full short, got %+v", reqs)
 	require.Empty(t, reqs[0].Start, "expected 1 empty interval for full short, got %+v", reqs)
+
+	_, err = ParseRequests([]string{"https://www.youtube.com/shorts/abc123XYZ_-"}, ModeSubs)
+	require.ErrorContains(t, err, "require start and end times")
+	_, err = ParseRequests([]string{"https://www.youtube.com/shorts/abc123XYZ_-"}, ModeGIF)
+	require.ErrorContains(t, err, "require start and end times")
 }
 
 func TestParseRequestsShortsWithIntervals(t *testing.T) {
@@ -128,11 +133,14 @@ func TestParseRequestsShortsWithIntervals(t *testing.T) {
 }
 
 func TestParseRequestsTikTok(t *testing.T) {
-	reqs, err := ParseRequests([]string{"https://www.tiktok.com/@user/video/7123456789012345678"}, ModeSubs)
+	reqs, err := ParseRequests([]string{"https://www.tiktok.com/@user/video/7123456789012345678"}, ModeClip)
 	require.NoError(t, err)
 	require.True(t, reqs[0].Shorts, "tiktok URL not detected as direct full video")
 	require.Len(t, reqs, 1, "expected 1 empty interval for full tiktok video, got %+v", reqs)
 	require.Empty(t, reqs[0].Start, "expected 1 empty interval for full tiktok video, got %+v", reqs)
+
+	_, err = ParseRequests([]string{"https://www.tiktok.com/@user/video/7123456789012345678"}, ModeSubs)
+	require.ErrorContains(t, err, "require start and end times")
 }
 
 func TestParseRequestsIgnoresExtraURLTokens(t *testing.T) {

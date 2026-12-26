@@ -165,7 +165,8 @@ func TestVideoIDFromURL(t *testing.T) {
 	require.Error(t, err, "expected error for unsupported URL")
 
 	require.True(t, IsTikTokURL("https://www.tiktok.com/@user/video/123"))
-	require.True(t, IsShortsURL("https://youtube.com/shorts/abc"))
+	require.True(t, IsShortsURL("https://youtube.com/shorts/dQw4w9WgXcQ"))
+	require.False(t, IsShortsURL("https://youtube.com/shorts/abc"), "short ID must be 11 chars")
 	require.True(t, IsDirectDownloadURL("https://vm.tiktok.com/123"), "expected true for direct download helpers")
 	require.True(t, IsDirectDownloadURL("https://www.instagram.com/reel/Dep3CZWR5P1/"))
 	require.True(t, IsDirectDownloadURL("https://x.com/u/status/2112165463400808469"))
@@ -237,6 +238,17 @@ func TestResolveSubtitleTrack(t *testing.T) {
 	emptyMeta := &SourceMeta{}
 	_, err = ResolveSubtitleTrack(emptyMeta, "en", nil, false)
 	require.Error(t, err, "expected error when no subtitles exist")
+
+	regionalMeta := &SourceMeta{
+		Subtitles: map[string][]SubtitleTrack{
+			"pt-BR": {{Ext: "vtt", URL: "https://example.com/pt-br"}},
+			"ru-RU": {{Ext: "vtt", URL: "https://example.com/ru-ru"}},
+		},
+	}
+	regRes, err := ResolveSubtitleTrack(regionalMeta, "ru", nil, false)
+	require.NoError(t, err)
+	require.Equal(t, "pt-BR", regRes.SourceLang)
+	require.Equal(t, "ru", regRes.TargetLang)
 }
 
 func TestFormatCaption(t *testing.T) {
@@ -422,17 +434,23 @@ func TestVTTTextLines(t *testing.T) {
 func TestParseNetscapeCookies(t *testing.T) {
 	content := "# Netscape HTTP Cookie File\n\n" +
 		".youtube.com\tTRUE\t/\tTRUE\t1893456000\tSID\tabc\n" +
-		"youtube.com\tFALSE\t/\tFALSE\t0\tEMPTY\n" +
+		"#HttpOnly_.youtube.com\tTRUE\t/\tTRUE\t1893456000\tHSID\txyz\n" +
+		"youtube.com\tFALSE\t/\tFALSE\t0\tEMPTY\t\n" +
 		"short\tline\n"
 	cookies := ParseNetscapeCookies(content)
-	require.Len(t, cookies, 2)
+	require.Len(t, cookies, 3)
 	require.Equal(t, ".youtube.com", cookies[0].Domain)
 	require.Equal(t, "SID", cookies[0].Name)
 	require.Equal(t, "abc", cookies[0].Value)
 	require.True(t, cookies[0].Secure)
+	require.False(t, cookies[0].HttpOnly)
 	require.Equal(t, int64(1893456000), cookies[0].Expires.Unix())
-	require.Equal(t, "EMPTY", cookies[1].Name)
-	require.True(t, cookies[1].Expires.IsZero())
+	require.Equal(t, "HSID", cookies[1].Name)
+	require.Equal(t, "xyz", cookies[1].Value)
+	require.True(t, cookies[1].HttpOnly)
+	require.Equal(t, "EMPTY", cookies[2].Name)
+	require.Empty(t, cookies[2].Value)
+	require.True(t, cookies[2].Expires.IsZero())
 }
 
 func TestParseVTTMalformedTimingKeepsOwnCue(t *testing.T) {
@@ -461,12 +479,20 @@ func TestParseVTTMalformedTimingKeepsOwnCue(t *testing.T) {
 func TestSubtitlesFallBackToYTDLP(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 	defer srv.Close()
-	meta := &SourceMeta{Subtitles: map[string][]SubtitleTrack{"en": {{Ext: "vtt", URL: srv.URL + "/api/timedtext?v=abc"}}}}
+	const vid = "dQw4w9WgXcQ"
+	meta := &SourceMeta{Subtitles: map[string][]SubtitleTrack{"en": {{Ext: "vtt", URL: srv.URL + "/api/timedtext?v=" + vid}}}}
 	s := newTestService(t)
 	noWait := func(context.Context, time.Duration) error { return nil }
 	s.ytdlp.wait, s.subs.wait = noWait, noWait
 	dir := t.TempDir()
-	r := subtitleRequest{videoID: "abc", lang: "en", endMs: 3000, dir: dir, outPath: filepath.Join(dir, "out.vtt")}
+	r := subtitleRequest{
+		url:     "https://www.youtube.com/watch?v=" + vid,
+		videoID: vid,
+		lang:    "en",
+		endMs:   3000,
+		dir:     dir,
+		outPath: filepath.Join(dir, "out.vtt"),
+	}
 
 	s.ytdlp.run = func(context.Context, ytdlpRun) ([]byte, string, error) {
 		return nil, "", newYTDLPError(errors.New("exit status 1"), "")
@@ -475,7 +501,7 @@ func TestSubtitlesFallBackToYTDLP(t *testing.T) {
 	require.Equal(t, string(errSubsNotServed), userMessage(err))
 
 	s.ytdlp.run = func(context.Context, ytdlpRun) ([]byte, string, error) {
-		return nil, "", os.WriteFile(filepath.Join(dir, "fullsubs_abc.en.vtt"), []byte(sampleVTT), 0644)
+		return nil, "", os.WriteFile(filepath.Join(dir, "fullsubs_"+vid+".en.vtt"), []byte(sampleVTT), 0644)
 	}
 	path, translatedBy, err := s.subs.forClip(context.Background(), meta, r)
 	require.NoError(t, err)
@@ -484,6 +510,6 @@ func TestSubtitlesFallBackToYTDLP(t *testing.T) {
 
 	r.startMs, r.endMs = 60000, 70000
 	path, _, err = s.subs.forClip(context.Background(), meta, r)
-	require.NoError(t, err)
+	require.ErrorIs(t, err, errNoSubtitles)
 	require.Empty(t, path, "nobody speaks there")
 }

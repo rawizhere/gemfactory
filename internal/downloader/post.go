@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/maphash"
 	"html"
 	"io"
 	"maps"
@@ -16,7 +17,6 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 	"unicode/utf16"
 
@@ -140,17 +140,12 @@ func (s *Service) producePost(ctx context.Context, j *job) (Result, error) {
 }
 
 func (s *Service) lockFiles(key string) (unlock func()) {
-	s.mu.Lock()
-	files := s.fileLocks[key]
-	if files == nil {
-		files = &sync.Mutex{}
-		s.fileLocks[key] = files
-	}
-	s.mu.Unlock()
-
-	files.Lock()
-	return files.Unlock
+	lock := &s.fileLocks[maphash.String(lockSeed, key)%uint64(len(s.fileLocks))]
+	lock.Lock()
+	return lock.Unlock
 }
+
+var lockSeed = maphash.MakeSeed()
 
 const captionTranslateTimeout = 30 * time.Second
 

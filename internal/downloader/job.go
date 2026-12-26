@@ -2,7 +2,6 @@ package downloader
 
 import (
 	"log/slog"
-	"os"
 	"sync"
 	"time"
 )
@@ -89,9 +88,9 @@ func (w *watching) close() {
 }
 
 type job struct {
-	id      string
-	videoID string
-	req     ClipRequest
+	id, variant string
+	videoID     string
+	req         ClipRequest
 
 	status     jobStatus
 	state      JobState
@@ -161,13 +160,4 @@ func (s *Service) end(j *job, status jobStatus, res Result, last func(w Watcher)
 		})
 	}
 	wg.Wait()
-}
-
-func (r Result) onDisk() bool {
-	for _, m := range r.Media {
-		if _, err := os.Stat(m.Path); err != nil {
-			return false
-		}
-	}
-	return len(r.Media) > 0
 }

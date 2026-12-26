@@ -14,26 +14,30 @@ import (
 func ParseNetscapeCookies(content string) []*http.Cookie {
 	var out []*http.Cookie
 	for _, line := range strings.Split(content, "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" || strings.HasPrefix(line, "#") {
+		line, httpOnly := strings.CutPrefix(strings.TrimSuffix(line, "\r"), "#HttpOnly_")
+		if strings.HasPrefix(line, "#") {
 			continue
 		}
-		f := strings.Fields(line)
-		if len(f) < 6 {
+		f := strings.Split(line, "\t")
+		if len(f) != 7 || f[0] == "" || !strings.HasPrefix(f[2], "/") {
 			continue
 		}
-		c := &http.Cookie{
-			Domain:   f[0],
-			HttpOnly: strings.EqualFold(f[1], "true"),
-			Path:     f[2],
-			Secure:   strings.EqualFold(f[3], "true"),
-			Name:     f[5],
+		exp, err := strconv.ParseInt(f[4], 10, 64)
+		if err != nil || exp < 0 {
+			continue
 		}
-		if len(f) > 6 {
-			c.Value = f[6]
+		domain := strings.TrimPrefix(strings.ToLower(f[0]), ".")
+		if strings.EqualFold(f[1], "true") {
+			domain = "." + domain
+		} else if !strings.EqualFold(f[1], "false") {
+			continue
 		}
-		if exp, err := strconv.ParseFloat(f[4], 64); err == nil && exp > 0 {
-			c.Expires = time.Unix(int64(exp), 0)
+		c := &http.Cookie{Domain: domain, HttpOnly: httpOnly, Path: f[2], Secure: strings.EqualFold(f[3], "true"), Name: f[5], Value: f[6]}
+		if exp > 0 {
+			c.Expires = time.Unix(exp, 0)
+		}
+		if c.Valid() != nil {
+			continue
 		}
 		out = append(out, c)
 	}
@@ -70,14 +74,6 @@ func (s *Service) prepareCookieFile(ctx context.Context, domain string) (string,
 }
 
 func cookieDomainFor(raw string) string {
-	switch {
-	case instagramShortcode(raw) != "":
-		return "instagram.com"
-	case tweetID(raw) != "":
-		return "x.com"
-	case IsTikTokURL(raw):
-		return "tiktok.com"
-	default:
-		return "youtube.com"
-	}
+	src, _ := ParseMediaURL(raw)
+	return src.CookieDomain
 }

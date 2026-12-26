@@ -13,3 +13,19 @@ func command(ctx context.Context, bin string, args ...string) *exec.Cmd {
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
 	return cmd
 }
+
+type tailBuffer []byte
+
+func (b *tailBuffer) Write(p []byte) (int, error) {
+	n := len(p)
+	if n >= maxStderr {
+		*b = append((*b)[:0], p[n-maxStderr:]...)
+	} else {
+		if excess := len(*b) + n - maxStderr; excess > 0 {
+			*b = (*b)[:copy(*b, (*b)[excess:])]
+		}
+		*b = append(*b, p...)
+	}
+	return n, nil
+}
+func (b tailBuffer) String() string { return string(b) }

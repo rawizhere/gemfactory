@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"regexp"
-	"strconv"
 	"strings"
 
 	"gemfactory/internal/translate"
@@ -106,7 +105,7 @@ func parseVTT(data []byte) []vttCue {
 			continue
 		}
 		line = translate.SanitizeTypography(inlineWordTimestampRe.ReplaceAllString(vttTagReplacer.Replace(line), ""))
-		if strings.TrimSpace(line) == "" || len(cur.lines) == 0 && isNumericLine(line) {
+		if strings.TrimSpace(line) == "" {
 			continue
 		}
 		cur.lines = append(cur.lines, line)
@@ -169,56 +168,8 @@ func TrimVTTFile(inPath string, startMs, endMs float64, outPath string) (int, er
 		c.start, c.end = max(c.start-startMs, 0), c.end-startMs
 		kept = append(kept, c)
 	}
-	kept = dedupeRollingCues(kept)
 	if err := os.WriteFile(outPath, writeVTT(kept, "en"), 0644); err != nil {
 		return 0, fmt.Errorf("write trimmed subtitles: %w", err)
 	}
 	return len(kept), nil
-}
-
-// dedupeRollingCues collapses the echo repeats YouTube auto-captions carry from cue to cue.
-func dedupeRollingCues(cues []vttCue) []vttCue {
-	var prevLower []string
-	out := make([]vttCue, 0, len(cues))
-	for _, c := range cues {
-		raw := strings.Join(c.lines, " ")
-		words := strings.Fields(raw)
-		lower := make([]string, len(words))
-		for i, w := range words {
-			lower[i] = strings.ToLower(w)
-		}
-		skip := longestWordOverlap(prevLower, lower)
-		if skip >= len(words) {
-			continue
-		}
-		prevLower = lower
-		c.lines = []string{strings.Join(words[skip:], " ")}
-		out = append(out, c)
-	}
-	return out
-}
-
-func longestWordOverlap(a, b []string) int {
-	max := len(a)
-	if len(b) < max {
-		max = len(b)
-	}
-	for n := max; n > 0; n-- {
-		match := true
-		for i := 0; i < n; i++ {
-			if a[len(a)-n+i] != b[i] {
-				match = false
-				break
-			}
-		}
-		if match {
-			return n
-		}
-	}
-	return 0
-}
-
-func isNumericLine(s string) bool {
-	_, err := strconv.Atoi(strings.TrimSpace(s))
-	return err == nil
 }

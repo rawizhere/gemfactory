@@ -55,8 +55,6 @@ func safetyOff() []*genai.SafetySetting {
 	return out
 }
 
-// generate sends one request. A 400 drops the next optional setting the model may reject
-// (thinking off, response schema, safety); a rate limit or server error is retried once.
 func generate(ctx context.Context, client *genai.Client, model string, cfg *genai.GenerateContentConfig, user string) (string, error) {
 	retried := false
 	for {
@@ -74,7 +72,7 @@ func generate(ctx context.Context, client *genai.Client, model string, cfg *gena
 		if keyInvalid(apiErr) {
 			return "", fmt.Errorf("API key rejected: %s", apiErr.Message)
 		}
-		if apiErr.Code == http.StatusBadRequest && dropOption(cfg) {
+		if apiErr.Code == http.StatusBadRequest && dropOption(cfg, apiErr.Message) {
 			continue
 		}
 		delay := retryDelay(apiErr)
@@ -90,14 +88,14 @@ func generate(ctx context.Context, client *genai.Client, model string, cfg *gena
 	}
 }
 
-// dropOption removes the next optional setting; false when nothing is left to drop.
-func dropOption(cfg *genai.GenerateContentConfig) bool {
+func dropOption(cfg *genai.GenerateContentConfig, msg string) bool {
+	low := strings.ToLower(msg)
 	switch {
-	case cfg.ThinkingConfig != nil:
+	case cfg.ThinkingConfig != nil && (strings.Contains(low, "thinking") || strings.Contains(low, "budget")):
 		cfg.ThinkingConfig = nil
-	case cfg.ResponseSchema != nil:
+	case cfg.ResponseSchema != nil && (strings.Contains(low, "schema") || strings.Contains(low, "response_mime") || strings.Contains(low, "json")):
 		cfg.ResponseSchema, cfg.ResponseMIMEType = nil, ""
-	case cfg.SafetySettings != nil:
+	case cfg.SafetySettings != nil && strings.Contains(low, "safety"):
 		cfg.SafetySettings = nil
 	default:
 		return false
@@ -155,7 +153,13 @@ func Translate(ctx context.Context, cfg Config, texts []string, targetLang, sour
 	if len(texts) == 0 {
 		return nil, nil
 	}
-	client, err := newClient(ctx, cfg.Key, cfg.Timeout)
+	timeout := cfg.Timeout
+	if timeout <= 0 {
+		timeout = defaultTimeout
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	client, err := newClient(ctx, cfg.Key, timeout)
 	if err != nil {
 		return nil, err
 	}

@@ -2,12 +2,14 @@ package downloader
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"gemfactory/internal/settings"
@@ -42,11 +44,15 @@ func (s *subtitles) forClip(ctx context.Context, meta *SourceMeta, r subtitleReq
 	}
 
 	fullVTT := filepath.Join(r.dir, "fullsubs_"+r.videoID+"."+track.SourceLang+".vtt")
-	if _, err := os.Stat(fullVTT); os.IsNotExist(err) {
-		if err := s.fetchFull(ctx, r, track, fullVTT); err != nil {
+	unlock := lockSharedFile(fullVTT)
+	if _, err := os.Stat(fullVTT); errors.Is(err, os.ErrNotExist) {
+		err = s.fetchFull(ctx, r, track, fullVTT)
+		if err != nil {
+			unlock()
 			return "", "", err
 		}
 	}
+	unlock()
 	if _, err := os.Stat(fullVTT); err != nil {
 		return "", "", fmt.Errorf("language %q: %w", track.FinalLang, errNoSubtitles)
 	}
@@ -56,7 +62,7 @@ func (s *subtitles) forClip(ctx context.Context, meta *SourceMeta, r subtitleReq
 		return "", "", fmt.Errorf("failed to process subtitles: %w", err)
 	}
 	if cues == 0 {
-		return "", "", nil
+		return "", "", fmt.Errorf("no subtitle cues in selected interval: %w", errNoSubtitles)
 	}
 	if track.TargetLang == "" {
 		return r.outPath, "", nil
@@ -134,6 +140,7 @@ func (s *subtitles) fetchFull(ctx context.Context, r subtitleRequest, track *Sub
 func (s *subtitles) youtubeTranslation(ctx context.Context, r subtitleRequest, track *SubtitleTrackResolution) (string, error) {
 	r.onTranslate(track.TargetLang + " → youtube")
 	fullVTT := filepath.Join(r.dir, "fullsubs_"+r.videoID+"."+track.SourceLang+"-"+track.TargetLang+".vtt")
+	unlock := lockSharedFile(fullVTT)
 	if _, err := os.Stat(fullVTT); err != nil {
 		trackURL := withTranslationLang(track.TrackURL, track.TargetLang)
 		derr := s.direct.download(ctx, trackURL, r.cookieFile, fullVTT)
@@ -141,9 +148,11 @@ func (s *subtitles) youtubeTranslation(ctx context.Context, r subtitleRequest, t
 			derr = s.direct.download(ctx, trackURL, "", fullVTT)
 		}
 		if derr != nil {
+			unlock()
 			return "", fmt.Errorf("youtube auto-translate: %w", derr)
 		}
 	}
+	unlock()
 	// Trim beside outPath and swap in only after validation, so a failure leaves the source subtitles intact.
 	tmpPath := r.outPath + ".yt.tmp"
 	defer func() { _ = os.Remove(tmpPath) }()
@@ -152,7 +161,6 @@ func (s *subtitles) youtubeTranslation(ctx context.Context, r subtitleRequest, t
 		return "", fmt.Errorf("youtube auto-translate: %w", err)
 	}
 	if cues == 0 || !translate.TextLooksTarget(vttTextLines(tmpPath), track.TargetLang) {
-		_ = os.Remove(fullVTT)
 		return "", fmt.Errorf("youtube auto-translate returned no %s text", track.TargetLang)
 	}
 	if err := os.Rename(tmpPath, r.outPath); err != nil {
@@ -300,7 +308,43 @@ func pickSourceLang(meta *SourceMeta, target string, pref []string) string {
 		if strings.Contains(k, " ") {
 			continue
 		}
-		return normalizeLang(k)
+		if normalizeLang(k) == target {
+			continue
+		}
+		return k
 	}
 	return ""
+}
+
+// lockSharedFile serializes concurrent read/write access to shared fullsubs files with refcounted cleanup.
+var sharedFileLocks = struct {
+	mu sync.Mutex
+	m  map[string]*sharedRefLock
+}{m: map[string]*sharedRefLock{}}
+
+type sharedRefLock struct {
+	mu   sync.Mutex
+	refs int
+}
+
+func lockSharedFile(path string) func() {
+	sharedFileLocks.mu.Lock()
+	entry := sharedFileLocks.m[path]
+	if entry == nil {
+		entry = &sharedRefLock{}
+		sharedFileLocks.m[path] = entry
+	}
+	entry.refs++
+	sharedFileLocks.mu.Unlock()
+
+	entry.mu.Lock()
+	return func() {
+		entry.mu.Unlock()
+		sharedFileLocks.mu.Lock()
+		entry.refs--
+		if entry.refs == 0 {
+			delete(sharedFileLocks.m, path)
+		}
+		sharedFileLocks.mu.Unlock()
+	}
 }
