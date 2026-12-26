@@ -1,7 +1,6 @@
 package web
 
 import (
-	"encoding/json"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -10,7 +9,6 @@ import (
 	"gemfactory/internal/settings"
 )
 
-// GET /api/settings — effective values with source info plus read-only system info.
 func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 
@@ -44,14 +42,12 @@ func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
 		)
 	}
 
-	writeJSON(w, map[string]any{"settings": out, "system": system})
+	writeJSON(w, http.StatusOK, map[string]any{"settings": out, "system": system})
 }
 
-// POST /api/settings — partial update; validates everything before applying anything.
 func (s *Server) updateSettings(w http.ResponseWriter, r *http.Request) {
-	var req map[string]string
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, "invalid request body", http.StatusBadRequest)
+	req, ok := decodeJSON[map[string]string](w, r)
+	if !ok {
 		return
 	}
 
@@ -70,7 +66,6 @@ func (s *Server) updateSettings(w http.ResponseWriter, r *http.Request) {
 		if k.Masked && isMaskedKey(raw) {
 			continue // echoed-back mask = keep current
 		}
-		// Empty clears the DB value: env or default applies again (for API keys this removes the key).
 		v, err := k.Check(raw)
 		if err != nil {
 			http.Error(w, fmt.Sprintf("%s: %v", name, err), http.StatusBadRequest)
@@ -79,12 +74,14 @@ func (s *Server) updateSettings(w http.ResponseWriter, r *http.Request) {
 		updates = append(updates, pending{k, v})
 	}
 
+	batch := make(map[string]string, len(updates))
 	for _, u := range updates {
-		if err := s.Settings.Set(ctx, u.key.Name, u.val); err != nil {
-			s.fail(w, err)
-			return
-		}
+		batch[u.key.Name] = u.val
+	}
+	if err := s.Settings.SetMany(ctx, batch); err != nil {
+		s.fail(w, err)
+		return
 	}
 	s.logger.Info("Settings updated", slog.Int("count", len(updates)))
-	writeJSON(w, map[string]any{"status": "ok"})
+	writeJSON(w, http.StatusOK, map[string]any{"status": "ok"})
 }

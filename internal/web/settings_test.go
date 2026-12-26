@@ -39,7 +39,9 @@ func newConfigServer(values map[string]string) (*Server, *stubConfigs) {
 
 func postSettings(s *Server, body string) int {
 	rec := httptest.NewRecorder()
-	s.updateSettings(rec, httptest.NewRequest("POST", "/api/settings", strings.NewReader(body)))
+	req := httptest.NewRequest("POST", "/api/settings", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	s.updateSettings(rec, req)
 	return rec.Code
 }
 

@@ -18,6 +18,7 @@ func TestTestTranslation(t *testing.T) {
 	t.Run("invalid body", func(t *testing.T) {
 		rec := httptest.NewRecorder()
 		req := httptest.NewRequest("POST", "/api/translation/test", strings.NewReader("bad-json"))
+		req.Header.Set("Content-Type", "application/json")
 		s.testTranslation(rec, req)
 		require.Equal(t, 400, rec.Code)
 	})
@@ -25,6 +26,7 @@ func TestTestTranslation(t *testing.T) {
 	t.Run("missing key reports an error", func(t *testing.T) {
 		rec := httptest.NewRecorder()
 		req := httptest.NewRequest("POST", "/api/translation/test", strings.NewReader(`{"text":"test","model":"gemini-test"}`))
+		req.Header.Set("Content-Type", "application/json")
 		s.testTranslation(rec, req)
 		require.Equal(t, 200, rec.Code)
 

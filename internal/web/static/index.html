@@ -33,18 +33,17 @@
     </nav>
   </header>
 
-  <!-- SCHEDULE TAB (MAIN / FIRST) -->
-  <section id="tab-schedule" aria-labelledby="tabbtn-schedule" class="active" role="tabpanel">
-    <div class="bar">
+  <section id="tab-schedule" aria-labelledby="tabbtn-schedule" role="tabpanel">
+    <search class="bar" aria-label="Filter schedule">
       <div class="sched-nav">
         <button type="button" class="btn btn-ghost btn-sm" id="sched-prev-month" title="Previous Month">← Prev</button>
-        <span id="sched-current-month" class="sched-title">August 2026</span>
+        <span id="sched-current-month" class="sched-title"></span>
         <button type="button" class="btn btn-ghost btn-sm" id="sched-next-month" title="Next Month">Next →</button>
         <button type="button" class="btn btn-ghost btn-sm" id="sched-today-btn">Today</button>
       </div>
       <div class="search-wrap grow">
-        <input type="text" id="sched-search" placeholder="Filter this month... (/)" autocomplete="off">
-        <button type="button" class="btn-clear" id="sched-search-clear" title="Clear filter" hidden>×</button>
+        <input type="search" id="sched-search" aria-label="Filter this month's releases" placeholder="Filter this month... (/)" autocomplete="off">
+        <button type="button" class="btn-clear" id="sched-search-clear" aria-label="Clear filter" title="Clear filter" hidden>×</button>
       </div>
       <select id="sched-gender" aria-label="Gender filter">
         <option value="">All genders</option>
@@ -53,17 +52,15 @@
         <option value="mixed">Mixed</option>
       </select>
       <span class="count" id="sched-count"></span>
-    </div>
+    </search>
     <div id="schedule-table"></div>
   </section>
 
-  <!-- RELEASES TAB -->
-  <section id="tab-releases" aria-labelledby="tabbtn-releases" role="tabpanel">
-    <!-- Parser Tool Bar -->
+  <section id="tab-releases" aria-labelledby="tabbtn-releases" role="tabpanel" hidden>
     <details class="parser-card">
       <summary class="parser-header">
         <span class="parser-title">Run Web Scraper</span>
-        <span class="hint" style="margin:0">Crawl kpopofficial.com for releases; runs daily on its own</span>
+        <span class="hint hint-inline">Crawl kpopofficial.com for releases; runs daily on its own</span>
       </summary>
       <form id="parser-form" class="parser-form">
         <select id="parse-month" aria-label="Parse Month">
@@ -87,15 +84,15 @@
       </form>
     </details>
 
-    <div class="bar" style="margin-top:1rem">
+    <search class="bar bar-spaced" aria-label="Filter releases">
       <div class="search-wrap grow">
-        <input type="text" id="rel-search" placeholder="Search releases (/)..." autocomplete="off">
-        <button type="button" class="btn-clear" id="rel-search-clear" title="Clear search" hidden>×</button>
+        <input type="search" id="rel-search" aria-label="Search releases" placeholder="Search releases (/)..." autocomplete="off">
+        <button type="button" class="btn-clear" id="rel-search-clear" aria-label="Clear search" title="Clear search" hidden>×</button>
       </div>
       <div class="filter-artist-wrap">
-        <input type="text" id="rel-artist-input" list="rel-artist-list" placeholder="Filter artist..." autocomplete="off">
+        <input type="search" id="rel-artist-input" list="rel-artist-list" aria-label="Filter by artist" placeholder="Filter artist..." autocomplete="off">
         <datalist id="rel-artist-list"></datalist>
-        <button type="button" class="btn-clear" id="rel-artist-clear" title="Clear artist filter" hidden>×</button>
+        <button type="button" class="btn-clear" id="rel-artist-clear" aria-label="Clear artist filter" title="Clear artist filter" hidden>×</button>
       </div>
       <select id="rel-year" aria-label="Year filter">
         <option value="">All years</option>
@@ -121,7 +118,7 @@
         <option value="old">Oldest first</option>
       </select>
       <button type="button" class="btn btn-ghost btn-sm" id="rel-reset" title="Reset all filters">Reset</button>
-    </div>
+    </search>
     <div class="bar">
       <label class="chk"><input type="checkbox" id="rel-check-all"> select all</label>
       <button class="btn btn-danger btn-sm" type="button" id="rel-delete" disabled>Delete selected</button>
@@ -132,15 +129,14 @@
     <div class="pager-bar" id="releases-pager"></div>
   </section>
 
-  <!-- ARTISTS TAB -->
-  <section id="tab-artists" aria-labelledby="tabbtn-artists" role="tabpanel">
+  <section id="tab-artists" aria-labelledby="tabbtn-artists" role="tabpanel" hidden>
     <form id="artist-add" class="add-box">
       <div class="add-header">
-        <span class="add-title">Add Artists</span>
+        <label class="add-title" for="artist-names-input">Add Artists</label>
         <span id="artist-input-count" class="badge-count"></span>
       </div>
       <div class="add-body">
-        <textarea name="names" placeholder="Enter artist names separated by newlines, commas, or semicolons&#10;e.g. aespa, NewJeans, LE SSERAFIM" spellcheck="false"></textarea>
+        <textarea id="artist-names-input" name="names" placeholder="Enter artist names separated by newlines, commas, or semicolons&#10;e.g. aespa, NewJeans, LE SSERAFIM" spellcheck="false"></textarea>
         <div class="add-controls">
           <select name="gender" aria-label="Gender">
             <option value="female">female</option>
@@ -153,10 +149,10 @@
       <div class="msg"></div>
     </form>
 
-    <div class="bar">
+    <search class="bar" aria-label="Filter artists">
       <div class="search-wrap grow">
-        <input type="text" id="artist-search" placeholder="Search artists... (/)" autocomplete="off">
-        <button type="button" class="btn-clear" id="artist-search-clear" title="Clear search" hidden>×</button>
+        <input type="search" id="artist-search" aria-label="Search artists" placeholder="Search artists... (/)" autocomplete="off">
+        <button type="button" class="btn-clear" id="artist-search-clear" aria-label="Clear search" title="Clear search" hidden>×</button>
       </div>
       <select id="artist-status-filter" aria-label="Status filter">
         <option value="">All status</option>
@@ -170,7 +166,7 @@
         <option value="male">Male</option>
         <option value="mixed">Mixed</option>
       </select>
-    </div>
+    </search>
     <div class="bar">
       <label class="chk"><input type="checkbox" id="artist-check-all"> select all</label>
       <button class="btn btn-ghost btn-sm" type="button" id="artist-toggle-active" disabled>Toggle status</button>
@@ -178,20 +174,19 @@
       <button class="btn btn-ghost btn-sm" type="button" id="artist-export" title="Export artists as CSV">Export CSV</button>
       <button class="btn btn-ghost btn-sm" type="button" id="artist-export-json" title="Export artists as JSON (female, male, mixed)">Export JSON</button>
       <button class="btn btn-ghost btn-sm" type="button" id="artist-import-json" title="Import artists from JSON file">Import JSON</button>
-      <input type="file" id="artist-import-json-file" accept=".json,application/json" style="display:none">
+      <input type="file" id="artist-import-json-file" accept=".json,application/json" hidden>
       <span class="count" id="artist-count"></span>
     </div>
     <div id="artists-table"></div>
   </section>
 
-  <!-- COOKIES TAB -->
-  <section id="tab-cookies" aria-labelledby="tabbtn-cookies" role="tabpanel">
+  <section id="tab-cookies" aria-labelledby="tabbtn-cookies" role="tabpanel" hidden>
     <p class="hint">
       Paste your Netscape cookie file export (Cookie-Editor format). Domains, cookies count, and expiration are detected automatically.
     </p>
     <form id="cookie-add" class="add-box">
       <div class="add-body">
-        <textarea name="content" placeholder="# Netscape HTTP Cookie File&#10;.youtube.com	TRUE	/	TRUE	0	VISITOR_INFO1_LIVE	…&#10;&#10;Paste full Netscape export here" spellcheck="false" style="min-height:7rem"></textarea>
+        <textarea id="cookie-content-input" class="cookie-textarea" name="content" aria-label="Netscape cookies content" placeholder="# Netscape HTTP Cookie File&#10;.youtube.com	TRUE	/	TRUE	0	VISITOR_INFO1_LIVE	…&#10;&#10;Paste full Netscape export here" spellcheck="false"></textarea>
         <div class="add-controls">
           <button class="btn btn-primary" type="submit">Save Cookies</button>
         </div>
@@ -201,10 +196,9 @@
     <div id="cookies-table"></div>
   </section>
 
-  <!-- SETTINGS TAB -->
-  <section id="tab-settings" aria-labelledby="tabbtn-settings" role="tabpanel">
-    <div class="subtabs" id="settings-subtabs"></div>
-    <div id="settings-body"></div>
+  <section id="tab-settings" aria-labelledby="tabbtn-settings" role="tabpanel" hidden>
+    <div class="subtabs" id="settings-subtabs" role="tablist" aria-label="Settings sections"></div>
+    <div id="settings-body" role="tabpanel"></div>
     <div class="save-bar" id="settings-savebar">
       <span class="dirty-count" id="dirty-count"></span>
       <button class="btn btn-ghost btn-sm" type="button" id="settings-revert-btn">Revert</button>
@@ -213,12 +207,11 @@
   </section>
 </main>
 
-<!-- Command Palette Modal -->
 <dialog id="cmd-palette" class="palette-dialog" closedby="any" aria-label="Command palette">
   <div class="palette-box">
     <div class="palette-input-wrap">
-      <span class="palette-icon">⌘</span>
-      <input type="text" id="palette-input" role="combobox" aria-label="Search commands" aria-autocomplete="list" aria-controls="palette-results" aria-expanded="false" placeholder="Type a command, artist, or release title..." autocomplete="off" spellcheck="false">
+      <span class="palette-icon" aria-hidden="true">⌘</span>
+      <input type="search" id="palette-input" role="combobox" aria-label="Search commands" aria-autocomplete="list" aria-controls="palette-results" aria-expanded="false" placeholder="Type a command, artist, or release title..." autocomplete="off" spellcheck="false">
       <button type="button" class="btn-clear" id="palette-close" commandfor="cmd-palette" command="close" aria-label="Close command palette">Esc</button>
     </div>
     <div class="palette-results" id="palette-results" role="listbox" aria-label="Results"></div>

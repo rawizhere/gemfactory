@@ -1,5 +1,5 @@
 <!doctype html>
-<html>
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -9,9 +9,9 @@ body{margin:0;padding:10px;font:14px/1.35 system-ui,-apple-system,sans-serif;bac
 .h{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px}
 .t{font-weight:600;font-size:15px}
 #c{font-size:12px;color:var(--tg-theme-hint-color,#888);background:var(--tg-theme-secondary-bg-color,#f2f2f2);padding:2px 7px;border-radius:10px}
-#q{width:100%;padding:7px 10px;margin-bottom:8px;border:1px solid var(--tg-theme-secondary-bg-color,#e0e0e0);border-radius:8px;background:var(--tg-theme-secondary-bg-color,#f4f4f5);color:var(--tg-theme-text-color,#111);font:inherit;outline:none}
+#q{width:100%;padding:7px 10px;margin-bottom:8px;border:1px solid var(--tg-theme-secondary-bg-color,#e0e0e0);border-radius:8px;background:var(--tg-theme-secondary-bg-color,#f4f4f5);color:var(--tg-theme-text-color,#111);font:inherit}
 #q::placeholder{color:var(--tg-theme-hint-color,#888)}
-#q:focus{border-color:var(--tg-theme-button-color,#3390ec)}
+#q:focus-visible{outline:2px solid var(--tg-theme-button-color,#3390ec);outline-offset:1px}
 .list{max-height:420px;overflow-y:auto;display:flex;flex-direction:column;gap:4px}
 .r{display:flex;align-items:center;gap:8px;padding:6px 8px;border-radius:8px;background:var(--tg-theme-secondary-bg-color,#f4f4f5)}
 .m{font-size:12px;color:var(--tg-theme-hint-color,#888);min-width:34px;text-align:center;flex-shrink:0}
@@ -25,20 +25,23 @@ body{margin:0;padding:10px;font:14px/1.35 system-ui,-apple-system,sans-serif;bac
 </head>
 <body>
 <div class="h"><span class="t">{{.Title}}</span><span id="c">{{.Count}}</span></div>
-<input id="q" type="search" placeholder="Filter..." autocomplete="off">
-<div class="list">{{range .Items}}<div class="r"><span class="m">{{.Meta}}</span><div class="b"><div class="n">{{.Name}}</div>{{if .Detail}}<div class="d">{{.Detail}}</div>{{end}}</div>{{if or .YT .SP}}<div class="l">{{if .YT}}<a href="{{.YT}}" target="_blank" rel="noopener">YT</a>{{end}}{{if .SP}}<a href="{{.SP}}" target="_blank" rel="noopener">SP</a>{{end}}</div>{{end}}</div>{{end}}<div id="e" style="display:{{if .Items}}none{{else}}block{{end}}">No matches</div></div>
+<input id="q" type="search" aria-label="Filter releases" placeholder="Filter..." autocomplete="off">
+<div class="list">{{range .Items}}<div class="r"><span class="m">{{.Meta}}</span><div class="b"><div class="n">{{.Name}}</div>{{if .Detail}}<div class="d">{{.Detail}}</div>{{end}}</div>{{if or .YT .SP}}<div class="l">{{if .YT}}<a href="{{.YT}}" target="_blank" rel="noopener noreferrer">YT</a>{{end}}{{if .SP}}<a href="{{.SP}}" target="_blank" rel="noopener noreferrer">SP</a>{{end}}</div>{{end}}</div>{{end}}<div id="e"{{if .Items}} hidden{{end}}>No releases</div></div>
 <script>
 (function(){
 var q=document.getElementById('q'),rows=document.querySelectorAll('.r'),c=document.getElementById('c'),e=document.getElementById('e');
+var texts=new Array(rows.length);
+for(var i=0;i<rows.length;i++)texts[i]=rows[i].textContent.toLowerCase();
 q.addEventListener('input',function(){
 var v=q.value.trim().toLowerCase(),n=0;
 for(var i=0;i<rows.length;i++){
-var s=!v||rows[i].textContent.toLowerCase().indexOf(v)!==-1;
+var s=!v||texts[i].indexOf(v)!==-1;
 rows[i].style.display=s?'':'none';
 if(s)n++;
 }
 c.textContent=n;
-e.style.display=n?'none':'block';
+e.textContent=rows.length?'No matches':'No releases';
+e.hidden=n>0;
 });
 })();
 </script>

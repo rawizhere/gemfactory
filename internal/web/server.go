@@ -3,19 +3,17 @@ package web
 import (
 	"context"
 	"embed"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io/fs"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
 	"time"
 
-	"log/slog"
-
 	"gemfactory/internal/config"
 	"gemfactory/internal/downloader"
+	"gemfactory/internal/format"
 	"gemfactory/internal/model"
 	"gemfactory/internal/service"
 	"gemfactory/internal/settings"
@@ -36,21 +34,31 @@ type Deps struct {
 	Downloads  *downloader.Service
 	ReleaseSvc *service.ReleaseService
 	ArtistSvc  *service.ArtistService
+	BaseCtx    context.Context // optional shutdown context for background scrapes
 }
 
 // maxBodyBytes bounds a request body; the largest legitimate ones are cookies.txt and artist imports.
 const maxBodyBytes = 5 << 20
 
+const minParseYear = 2000
+
 type Server struct {
 	Deps
 	server *http.Server
 	logger *slog.Logger
+	assets *staticAssets
 }
 
 func NewServer(port string, logger *slog.Logger, deps Deps) *Server {
+	assets, err := newStaticAssets(staticFS, "static")
+	if err != nil && logger != nil {
+		logger.Error("Failed to initialize static assets", slog.Any("error", err))
+	}
+
 	s := &Server{
 		Deps:   deps,
 		logger: logger,
+		assets: assets,
 	}
 
 	mux := http.NewServeMux()
@@ -77,17 +85,27 @@ func NewServer(port string, logger *slog.Logger, deps Deps) *Server {
 	mux.HandleFunc("POST /api/translation/test", s.testTranslation)
 	mux.HandleFunc("GET /api/translation/models", s.getModels)
 	mux.HandleFunc("POST /api/translation/models/check", s.checkModels)
+	mux.HandleFunc("GET /static/{path...}", func(w http.ResponseWriter, r *http.Request) {
+		s.assets.serve(w, r, r.PathValue("path"))
+	})
 
-	static, _ := fs.Sub(staticFS, "static")
-	mux.Handle("GET /static/", http.StripPrefix("/static/", http.FileServer(http.FS(static))))
+	csrf := http.NewCrossOriginProtection()
+	handler := http.MaxBytesHandler(securityHeaders(gzipMiddleware(csrf.Handler(mux))), maxBodyBytes)
 
 	s.server = &http.Server{
 		Addr:    ":" + port,
-		Handler: http.MaxBytesHandler(mux, maxBodyBytes),
+		Handler: handler,
 		// No WriteTimeout: /api/parse answers only after a scrape of up to 10 minutes.
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	return s
+}
+
+func (s *Server) baseCtx() context.Context {
+	if s.BaseCtx != nil {
+		return s.BaseCtx
+	}
+	return context.Background()
 }
 
 func (s *Server) Start() error {
@@ -104,24 +122,17 @@ func (s *Server) Stop() error {
 // health answers the container healthcheck: 200 while the database responds, 503 otherwise.
 func (s *Server) health(w http.ResponseWriter, r *http.Request) {
 	if s.DB != nil {
-		if err := s.DB.Ping(); err != nil {
+		if err := s.DB.PingContext(r.Context()); err != nil {
 			s.logger.Error("Health check failed", slog.Any("error", err))
-			w.WriteHeader(http.StatusServiceUnavailable)
-			writeJSON(w, map[string]string{"status": "unhealthy"})
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"status": "unhealthy"})
 			return
 		}
 	}
-	writeJSON(w, map[string]string{"status": "healthy"})
+	writeJSON(w, http.StatusOK, map[string]string{"status": "healthy"})
 }
 
 func (s *Server) page(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	data, err := staticFS.ReadFile("static/index.html")
-	if err != nil {
-		http.Error(w, "page not found", http.StatusInternalServerError)
-		return
-	}
-	_, _ = w.Write(data)
+	s.assets.serve(w, r, "index.html")
 }
 
 func (s *Server) listArtists(w http.ResponseWriter, r *http.Request) {
@@ -130,16 +141,15 @@ func (s *Server) listArtists(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, err)
 		return
 	}
-	writeJSON(w, artists)
+	writeJSON(w, http.StatusOK, artists)
 }
 
 func (s *Server) createArtists(w http.ResponseWriter, r *http.Request) {
-	var req struct {
+	req, ok := decodeJSON[struct {
 		Names  []string `json:"names"`
 		Gender string   `json:"gender"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, "invalid request body", http.StatusBadRequest)
+	}](w, r)
+	if !ok {
 		return
 	}
 
@@ -153,13 +163,12 @@ func (s *Server) createArtists(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, err)
 		return
 	}
-	writeJSON(w, map[string]any{"added": added, "skipped": skipped})
+	writeJSON(w, http.StatusOK, map[string]any{"added": added, "skipped": skipped})
 }
 
 func (s *Server) importArtistsJSON(w http.ResponseWriter, r *http.Request) {
-	var req map[string][]string
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, "invalid request body (expected JSON object with gender keys)", http.StatusBadRequest)
+	req, ok := decodeJSON[map[string][]string](w, r)
+	if !ok {
 		return
 	}
 
@@ -172,6 +181,9 @@ func (s *Server) importArtistsJSON(w http.ResponseWriter, r *http.Request) {
 			byGender[model.GenderFemale] = append(byGender[model.GenderFemale], names...)
 		case "mixed", "mix":
 			byGender[model.GenderMixed] = append(byGender[model.GenderMixed], names...)
+		default:
+			http.Error(w, "unknown gender key: "+rawGender, http.StatusBadRequest)
+			return
 		}
 	}
 
@@ -180,7 +192,7 @@ func (s *Server) importArtistsJSON(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, err)
 		return
 	}
-	writeJSON(w, map[string]any{"added": added, "skipped": skipped, "total": added + len(skipped)})
+	writeJSON(w, http.StatusOK, map[string]any{"added": added, "skipped": skipped, "total": added + len(skipped)})
 }
 
 func (s *Server) runParser(w http.ResponseWriter, r *http.Request) {
@@ -188,18 +200,22 @@ func (s *Server) runParser(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "parser service unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	var req struct {
+	req, ok := decodeJSON[struct {
 		Month string `json:"month"`
 		Year  int    `json:"year"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, "invalid request body", http.StatusBadRequest)
+	}](w, r)
+	if !ok {
 		return
 	}
 
+	nowYear := time.Now().Year()
+	maxYear := nowYear + 2
 	year := req.Year
-	if year <= 0 {
-		year = time.Now().Year()
+	if year == 0 {
+		year = nowYear
+	} else if year < minParseYear || year > maxYear {
+		http.Error(w, fmt.Sprintf("year must be between %d and %d", minParseYear, maxYear), http.StatusBadRequest)
+		return
 	}
 
 	month := strings.ToLower(strings.TrimSpace(req.Month))
@@ -214,11 +230,11 @@ func (s *Server) runParser(w http.ResponseWriter, r *http.Request) {
 		err   error
 	)
 	if wholeYear {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+		ctx, cancel := context.WithTimeout(s.baseCtx(), 10*time.Minute)
 		defer cancel()
 		found, err = s.ReleaseSvc.ParseReleasesForYear(ctx, strconv.Itoa(year))
 	} else {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+		ctx, cancel := context.WithTimeout(s.baseCtx(), 5*time.Minute)
 		defer cancel()
 		found, err = s.ReleaseSvc.ParseReleasesForMonth(ctx, fmt.Sprintf("%s-%d", month, year))
 	}
@@ -232,7 +248,7 @@ func (s *Server) runParser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	writeJSON(w, map[string]any{
+	writeJSON(w, http.StatusOK, map[string]any{
 		"query": fmt.Sprintf("%s %d", req.Month, year),
 		"found": found,
 		"year":  year,
@@ -267,12 +283,12 @@ func (s *Server) getStats(w http.ResponseWriter, r *http.Request) {
 	storageFiles := 0
 	if s.Downloads != nil {
 		if b, files, err := s.Downloads.GetStorageUsage(); err == nil {
-			storageFormatted = formatBytes(b)
+			storageFormatted = format.Bytes(b)
 			storageFiles = files
 		}
 	}
 
-	writeJSON(w, map[string]any{
+	writeJSON(w, http.StatusOK, map[string]any{
 		"warnings":          s.warnings(r.Context(), cookies),
 		"artists":           len(artists),
 		"active_artists":    activeArtists,
@@ -289,8 +305,6 @@ type warning struct {
 	Tab  string `json:"tab"`
 }
 
-// warnings lists cheap-to-detect problems: expiring cookies, a missing Gemini key and a failed scraper run.
-// A key that Gemini rejects needs a network call, so the panel asks /api/translation for it separately.
 func (s *Server) warnings(ctx context.Context, cookies []model.CookieSummary) []warning {
 	out := []warning{}
 	now := time.Now()
@@ -322,13 +336,12 @@ func (s *Server) updateArtist(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	var req struct {
+	req, ok := decodeJSON[struct {
 		Name     *string `json:"name"`
 		IsActive *bool   `json:"is_active"`
 		Gender   *string `json:"gender"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, "invalid request body", http.StatusBadRequest)
+	}](w, r)
+	if !ok {
 		return
 	}
 
@@ -362,7 +375,7 @@ func (s *Server) updateArtist(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "artist not found", http.StatusNotFound)
 		return
 	}
-	writeJSON(w, artist)
+	writeJSON(w, http.StatusOK, artist)
 }
 
 func (s *Server) deleteArtist(w http.ResponseWriter, r *http.Request) {
@@ -383,15 +396,25 @@ func (s *Server) listReleases(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, err)
 		return
 	}
-	artists, err := s.Artists.GetAll(r.Context())
-	if err != nil {
-		s.fail(w, err)
-		return
-	}
 
-	names := make(map[int]string, len(artists))
-	for _, a := range artists {
-		names[a.ArtistID] = a.Name
+	var names map[int]string
+	needLookup := false
+	for _, rel := range releases {
+		if rel.DisplayArtist == "" && rel.Artist == nil {
+			needLookup = true
+			break
+		}
+	}
+	if needLookup && s.Artists != nil {
+		artists, err := s.Artists.GetAll(r.Context())
+		if err != nil {
+			s.fail(w, err)
+			return
+		}
+		names = make(map[int]string, len(artists))
+		for _, a := range artists {
+			names[a.ArtistID] = a.Name
+		}
 	}
 
 	type row struct {
@@ -402,21 +425,30 @@ func (s *Server) listReleases(w http.ResponseWriter, r *http.Request) {
 		TitleTrack string `json:"title_track"`
 		MV         string `json:"mv"`
 		Spotify    string `json:"spotify"`
+		IsActive   bool   `json:"is_active"`
 	}
 
 	rows := make([]row, 0, len(releases))
 	for _, rel := range releases {
+		artist := rel.DisplayArtist
+		if artist == "" && rel.Artist != nil {
+			artist = rel.Artist.Name
+		}
+		if artist == "" && names != nil {
+			artist = names[rel.ArtistID]
+		}
 		rows = append(rows, row{
 			ID:         rel.ReleaseID,
-			Artist:     names[rel.ArtistID],
+			Artist:     artist,
 			Title:      rel.Title,
 			Date:       rel.Date.Format("2006-01-02"),
 			TitleTrack: rel.TitleTrack,
 			MV:         rel.MV,
 			Spotify:    rel.Spotify,
+			IsActive:   rel.IsActive,
 		})
 	}
-	writeJSON(w, rows)
+	writeJSON(w, http.StatusOK, rows)
 }
 
 func (s *Server) deleteRelease(w http.ResponseWriter, r *http.Request) {
@@ -432,11 +464,10 @@ func (s *Server) deleteRelease(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) deleteReleases(w http.ResponseWriter, r *http.Request) {
-	var req struct {
+	req, ok := decodeJSON[struct {
 		IDs []int `json:"ids"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, "invalid request body", http.StatusBadRequest)
+	}](w, r)
+	if !ok {
 		return
 	}
 	if len(req.IDs) == 0 {
@@ -448,7 +479,7 @@ func (s *Server) deleteReleases(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, err)
 		return
 	}
-	writeJSON(w, map[string]int{"deleted": n})
+	writeJSON(w, http.StatusOK, map[string]int{"deleted": n})
 }
 
 func parseGender(w http.ResponseWriter, raw string) (model.Gender, bool) {
@@ -477,10 +508,4 @@ func pathID(w http.ResponseWriter, r *http.Request) (int, bool) {
 		return 0, false
 	}
 	return id, true
-}
-
-func writeJSON(w http.ResponseWriter, v any) {
-	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("Cache-Control", "no-store, no-cache, must-revalidate")
-	_ = json.NewEncoder(w).Encode(v)
 }

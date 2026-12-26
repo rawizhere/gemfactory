@@ -38,6 +38,7 @@ func (s *stubArtists) Update(_ context.Context, a *model.Artist) error {
 
 func renameArtist(s *Server, id, name string) int {
 	req := httptest.NewRequest("PATCH", "/api/artists/"+id, strings.NewReader(`{"name":"`+name+`"}`))
+	req.Header.Set("Content-Type", "application/json")
 	req.SetPathValue("id", id)
 	rec := httptest.NewRecorder()
 	s.updateArtist(rec, req)

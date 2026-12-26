@@ -1,5 +1,12 @@
 import { $, el, tableWrap, api, showMsg, confirmDialog, toast } from './api.js';
 
+let loadController = null;
+let onCookiesChangedCallback = null;
+
+export function setCookiesChangedCallback(cb) {
+  onCookiesChangedCallback = cb;
+}
+
 function cookieHealthBadge(c) {
   let cls = 'badge on';
   let label = 'valid';
@@ -25,9 +32,12 @@ function cookieHealthBadge(c) {
 }
 
 export async function loadCookies() {
+  loadController?.abort();
+  const controller = new AbortController();
+  loadController = controller;
   const box = $('#cookies-table');
   try {
-    const rows = await api('GET', '/api/cookies');
+    const rows = await api('GET', '/api/cookies', undefined, { signal: controller.signal });
     box.textContent = '';
 
     if (!rows || !rows.length) {
@@ -48,52 +58,55 @@ export async function loadCookies() {
     rows.forEach((c) => {
       const tr = el('tr');
 
-      // Domain
       const tdDomain = el('td');
       tdDomain.appendChild(el('code', { class: 'mono' }, c.domain));
       tr.appendChild(tdDomain);
 
-      // Cookie count
-      const tdCount = el('td', { class: 'num' }, `${c.cookie_count || 0} cookie${c.cookie_count === 1 ? '' : 's'}`);
-      tr.appendChild(tdCount);
+      tr.appendChild(el('td', { class: 'num' }, `${c.cookie_count || 0} cookie${c.cookie_count === 1 ? '' : 's'}`));
 
-      // Health status badge
       const tdHealth = el('td');
       tdHealth.appendChild(cookieHealthBadge(c));
       tr.appendChild(tdHealth);
 
-      // Updated date
-      const dateStr = (c.updated_at || '').slice(0, 19);
-      tr.appendChild(el('td', { class: 'date' }, dateStr));
+      tr.appendChild(el('td', { class: 'date' }, (c.updated_at || '').slice(0, 19)));
 
-      // Actions
-      const tdAct = el('td', { style: 'text-align:right; white-space:nowrap;' });
-
-      const delBtn = el('button', { class: 'btn btn-row', type: 'button' }, 'Delete');
-      delBtn.addEventListener('click', async () => {
-        if (!(await confirmDialog(`Delete cookies for "${c.domain}"?`))) return;
-        try {
-          await api('DELETE', `/api/cookies/${encodeURIComponent(c.domain)}`);
-          await loadCookies();
-        } catch (err) {
-          toast(err.message, 'error');
-        }
-      });
-      tdAct.appendChild(delBtn);
+      const tdAct = el('td', { class: 'actions-cell' });
+      tdAct.appendChild(el('button', {
+        class: 'btn btn-row',
+        type: 'button',
+        'data-action': 'delete-cookie',
+        'data-domain': c.domain,
+      }, 'Delete'));
       tr.appendChild(tdAct);
 
       tbody.appendChild(tr);
     });
 
     table.appendChild(tbody);
-    box.appendChild(tableWrap(table));
+    box.appendChild(tableWrap(table, 'Stored cookies'));
   } catch (err) {
+    if (err.name === 'AbortError') return;
     box.textContent = '';
     box.appendChild(el('p', { class: 'msg' }, `Failed to load cookies: ${err.message}`));
   }
 }
 
 export function initCookies() {
+  $('#cookies-table').addEventListener('click', async (e) => {
+    const delBtn = e.target.closest('button[data-action="delete-cookie"]');
+    if (!delBtn) return;
+    const domain = delBtn.dataset.domain;
+    if (!domain) return;
+    if (!(await confirmDialog(`Delete cookies for "${domain}"?`))) return;
+    try {
+      await api('DELETE', `/api/cookies/${encodeURIComponent(domain)}`);
+      await loadCookies();
+      onCookiesChangedCallback?.();
+    } catch (err) {
+      toast(err.message, 'error');
+    }
+  });
+
   $('#cookie-add').addEventListener('submit', async (ev) => {
     ev.preventDefault();
     const form = ev.target;
@@ -113,6 +126,7 @@ export function initCookies() {
         : 'Cookies saved successfully.';
       showMsg(msg, statusText, true);
       await loadCookies();
+      onCookiesChangedCallback?.();
     } catch (err) {
       showMsg(msg, err.message, false);
     }

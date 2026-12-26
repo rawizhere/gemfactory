@@ -5,7 +5,9 @@ export function el(tag, attrs, children) {
   const node = document.createElement(tag);
   if (attrs) {
     for (const [k, v] of Object.entries(attrs)) {
-      if (v !== null && v !== undefined) node.setAttribute(k, v);
+      if (v !== null && v !== undefined && v !== false) {
+        node.setAttribute(k, v === true ? '' : String(v));
+      }
     }
   }
   if (children !== undefined && children !== null) {
@@ -22,25 +24,92 @@ export function el(tag, attrs, children) {
   return node;
 }
 
-export function tableWrap(table) {
-  const wrap = el('div', { class: 'tablewrap' });
+// safeLink allows only http and https URLs to prevent javascript: or data: XSS.
+export function safeLink(url) {
+  if (!url || typeof url !== 'string') return null;
+  try {
+    const parsed = new URL(url.trim());
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      return parsed.href;
+    }
+  } catch (_) {
+    return null;
+  }
+  return null;
+}
+
+export function debounce(fn, ms = 150) {
+  let timer;
+  return (...args) => {
+    clearTimeout(timer);
+    timer = setTimeout(() => fn(...args), ms);
+  };
+}
+
+export function downloadBlob(filename, blob) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  // Revoking synchronously can abort the download in some browsers.
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+// bindRangeSelect enables Shift-click range selection on checkboxes inside container.
+export function bindRangeSelect(container, onUpdate) {
+  let lastIndex = -1;
+  container.addEventListener('click', (e) => {
+    const chk = e.target.closest('input[type="checkbox"][data-index]');
+    if (!chk || !container.contains(chk)) return;
+    const idx = Number(chk.dataset.index);
+    if (e.shiftKey && lastIndex !== -1) {
+      const boxes = Array.from(container.querySelectorAll('input[type="checkbox"][data-index]'));
+      const start = Math.min(lastIndex, idx);
+      const end = Math.max(lastIndex, idx);
+      boxes.slice(start, end + 1).forEach((c) => {
+        c.checked = chk.checked;
+      });
+    }
+    lastIndex = idx;
+    onUpdate?.();
+  });
+  return { reset() { lastIndex = -1; } };
+}
+
+let tableCaptionSeq = 0;
+
+export function tableWrap(table, captionText) {
+  const wrap = el('div', { class: 'tablewrap', tabindex: '0', role: 'region' });
+  if (captionText) {
+    const capId = `tbl-cap-${++tableCaptionSeq}`;
+    table.prepend(el('caption', { id: capId, class: 'visually-hidden' }, captionText));
+    wrap.setAttribute('aria-labelledby', capId);
+  } else {
+    wrap.setAttribute('aria-label', 'Data table');
+  }
   wrap.appendChild(table);
   return wrap;
 }
 
-export async function api(method, url, body) {
+export async function api(method, url, body, opts = {}) {
+  const hasBody = body !== undefined;
   const res = await fetch(url, {
     method,
-    headers: body ? { 'Content-Type': 'application/json' } : undefined,
-    body: body ? JSON.stringify(body) : undefined,
+    headers: hasBody ? { 'Content-Type': 'application/json' } : undefined,
+    body: hasBody ? JSON.stringify(body) : undefined,
     cache: 'no-store',
+    signal: opts.signal,
   });
   if (!res.ok) {
     const text = await res.text();
     throw new Error(text || res.statusText);
   }
-  if (res.status === 204 || res.headers.get('Content-Length') === '0') return null;
-  return res.json();
+  if (res.status === 204) return null;
+  const text = await res.text();
+  return text ? JSON.parse(text) : null;
 }
 
 export function showMsg(target, text, isOk = false, timeout = 4000) {
@@ -58,54 +127,92 @@ export function showMsg(target, text, isOk = false, timeout = 4000) {
 }
 
 let toastHost = null;
+let priorFocus = null;
 
 const hasPopover = 'popover' in HTMLElement.prototype;
+const prefersReducedMotion = () => window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+
+// Mount the live region on load so assistive technologies register it before the first toast.
+export function initToasts() {
+  if (toastHost) return toastHost;
+  toastHost = el('div', {
+    class: 'toast-host',
+    role: 'region',
+    'aria-label': 'Notifications',
+    'aria-live': 'polite',
+    popover: hasPopover ? 'manual' : null,
+  });
+  toastHost.addEventListener('focusin', (e) => {
+    if (e.relatedTarget && !toastHost.contains(e.relatedTarget)) {
+      priorFocus = e.relatedTarget;
+    }
+  });
+  document.body.appendChild(toastHost);
+  return toastHost;
+}
 
 export function toast(message, kind = 'info', timeout = 3500) {
-  if (!toastHost) {
-    toastHost = el('div', {
-      class: 'toast-host',
-      role: 'region',
-      'aria-label': 'Notifications',
-      'aria-live': 'polite',
-      popover: hasPopover ? 'manual' : null,
-    });
-    document.body.appendChild(toastHost);
-  }
-  // Re-showing moves the host to the top of the top layer, above any modal opened since.
-  if (hasPopover) {
-    if (toastHost.matches(':popover-open')) toastHost.hidePopover();
-    toastHost.showPopover();
+  const host = initToasts();
+  if (hasPopover && !host.matches(':popover-open')) {
+    host.showPopover();
   }
   const close = el('button', { type: 'button', class: 'toast-close', 'aria-label': 'Dismiss notification' }, '×');
   const t = el('div', { class: `toast toast-${kind}` }, [el('span', null, message), close]);
-  const dismiss = () => {
+
+  const removeToast = (manual) => {
+    const hadFocus = t.contains(document.activeElement);
+    const nextClose = t.nextElementSibling?.querySelector('.toast-close')
+      || t.previousElementSibling?.querySelector('.toast-close');
+    const finish = () => {
+      t.remove();
+      if (hasPopover && host.children.length === 0 && host.matches(':popover-open')) {
+        host.hidePopover();
+      }
+      if (manual && hadFocus) {
+        if (nextClose) nextClose.focus();
+        else if (priorFocus && document.contains(priorFocus)) priorFocus.focus();
+      }
+    };
+    if (prefersReducedMotion()) {
+      finish();
+      return;
+    }
     t.classList.remove('show');
-    setTimeout(() => t.remove(), 300);
+    setTimeout(finish, 300);
   };
-  let timer = setTimeout(dismiss, timeout);
+
+  let timer = setTimeout(() => removeToast(false), timeout);
   const pause = () => clearTimeout(timer);
   const resume = () => {
-    if (!t.matches(':hover, :focus-within')) timer = setTimeout(dismiss, timeout);
+    if (!t.matches(':hover, :focus-within')) timer = setTimeout(() => removeToast(false), timeout);
   };
   t.addEventListener('pointerenter', pause);
   t.addEventListener('focusin', pause);
   t.addEventListener('pointerleave', resume);
   t.addEventListener('focusout', (e) => { if (!t.contains(e.relatedTarget)) resume(); });
-  close.addEventListener('click', () => { pause(); dismiss(); });
-  toastHost.appendChild(t);
-  requestAnimationFrame(() => t.classList.add('show'));
+  close.addEventListener('click', () => { pause(); removeToast(true); });
+  host.appendChild(t);
+  if (prefersReducedMotion()) {
+    t.classList.add('show');
+  } else {
+    requestAnimationFrame(() => t.classList.add('show'));
+  }
 }
+
+let confirmSeq = 0;
 
 export function confirmDialog(message) {
   return new Promise((resolve) => {
-    const dlg = el('dialog', { class: 'confirm-dialog', 'aria-labelledby': 'confirm-text' });
-    const text = el('p', { class: 'confirm-text', id: 'confirm-text' }, message);
-    const cancel = el('button', { class: 'btn btn-ghost btn-sm', type: 'submit', value: 'cancel' }, 'Cancel');
+    const titleId = `confirm-title-${++confirmSeq}`;
+    const dlg = el('dialog', { class: 'confirm-dialog', 'aria-labelledby': titleId });
+    const heading = el('h2', { class: 'confirm-text', id: titleId }, message);
+    const cancel = el('button', { class: 'btn btn-ghost btn-sm', type: 'submit', value: 'cancel', autofocus: true }, 'Cancel');
     const ok = el('button', { class: 'btn btn-danger btn-sm', type: 'submit', value: 'ok' }, 'Confirm');
     dlg.addEventListener('close', () => { dlg.remove(); resolve(dlg.returnValue === 'ok'); });
-    // method="dialog" closes the dialog with the clicked button's value as returnValue.
-    const form = el('form', { method: 'dialog', class: 'confirm-box' }, [text, el('div', { class: 'confirm-actions' }, [cancel, ok])]);
+    const form = el('form', { method: 'dialog', class: 'confirm-box' }, [
+      heading,
+      el('div', { class: 'confirm-actions' }, [cancel, ok]),
+    ]);
     dlg.appendChild(form);
     document.body.appendChild(dlg);
     dlg.showModal();
@@ -127,12 +234,5 @@ export function exportToCSV(filename, rows, headers) {
   ].join('\n');
 
   // BOM so Excel reads UTF-8 (Korean names) correctly.
-  const blob = new Blob(['\uFEFF' + csvContent], { type: 'text/csv;charset=utf-8;' });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = filename;
-  a.click();
-  // Revoking synchronously can abort the download in some browsers.
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  downloadBlob(filename, new Blob(['\uFEFF' + csvContent], { type: 'text/csv;charset=utf-8;' }));
 }

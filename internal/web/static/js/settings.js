@@ -1,8 +1,5 @@
 import { $, el, tableWrap, api, toast, confirmDialog } from './api.js';
-
-// ---------------------------------------------------------------------------
-// Schema-driven settings page: sub-tabs, field editors, dirty tracking.
-// ---------------------------------------------------------------------------
+import { render as renderTranslation } from './translation.js';
 
 const FIELD = (key, label, type, opts = {}) => ({ key, label, type, ...opts });
 
@@ -74,12 +71,17 @@ const SECTIONS = [
 
 const state = {
   entries: new Map(),
-  edited: new Map(),  // key -> raw editor string, only while unsaved
+  edited: new Map(), // key -> raw editor string while unsaved
   system: [],
   active: 'downloads',
-  keyRejected: false,
-  models: null, // Gemini catalog, loaded on demand
 };
+
+let loadController = null;
+let keyState = { get: () => false, set: () => {} };
+
+export function setKeyRejectedHandlers(get, set) {
+  keyState = { get, set };
+}
 
 function entryOf(key) {
   return state.entries.get(key) || { value: '', source: 'default', masked: false, default: '' };
@@ -93,6 +95,16 @@ function isDirty() {
   return state.edited.size > 0;
 }
 
+function setEdit(key, value) {
+  const saved = String(entryOf(key).value ?? '');
+  if (String(value) === saved) {
+    state.edited.delete(key);
+  } else {
+    state.edited.set(key, String(value));
+  }
+  updateSaveBar();
+}
+
 function updateSaveBar() {
   const bar = $('#settings-savebar');
   const count = $('#dirty-count');
@@ -101,14 +113,16 @@ function updateSaveBar() {
   count.textContent = `${state.edited.size} unsaved change${state.edited.size === 1 ? '' : 's'}`;
 }
 
-// ---------------------------------------------------------------------------
-// Field rendering
-// ---------------------------------------------------------------------------
-
 function srcBadge(key) {
   const e = entryOf(key);
   if (state.edited.has(key)) return el('span', { class: 'src-badge' }, 'modified');
   return el('span', { class: `src-badge src-${e.source}` }, e.source);
+}
+
+function syncAriaInvalid(node) {
+  if (!node.matches?.('input, select, textarea')) return;
+  const invalid = node.matches(':user-invalid') || !node.validity.valid;
+  node.setAttribute('aria-invalid', invalid && node.matches(':user-invalid') ? 'true' : 'false');
 }
 
 function buildEditor(f) {
@@ -118,77 +132,62 @@ function buildEditor(f) {
   if (f.type === 'bool') {
     const cb = el('input', { type: 'checkbox', id: `fld-${f.key}` });
     cb.checked = String(current) === 'true';
-    cb.addEventListener('change', () => {
-      state.edited.set(f.key, cb.checked ? 'true' : 'false');
-      updateSaveBar();
-    });
+    cb.addEventListener('change', () => setEdit(f.key, cb.checked ? 'true' : 'false'));
     return cb;
   }
 
   let node;
   if (f.type === 'select') {
-    node = el('select');
+    node = el('select', { id: `fld-${f.key}` });
     new Set([...(e.options || []), current]).forEach((val) => {
       node.appendChild(el('option', { value: val }, f.labels?.[val] || val));
     });
     node.value = current;
+    node.addEventListener('change', () => setEdit(f.key, node.value));
   } else {
-    node = el('input', { type: f.type });
-    if (e.min !== undefined) node.min = e.min;
-    if (e.max !== undefined) node.max = e.max;
+    node = el('input', {
+      type: f.type,
+      id: `fld-${f.key}`,
+      class: f.mono ? 'input-mono' : null,
+      'aria-invalid': 'false',
+    });
+    if (e.min !== undefined) node.min = String(e.min);
+    if (e.max !== undefined) node.max = String(e.max);
     if (f.placeholder) node.placeholder = f.placeholder;
-    if (f.mono) node.style.cssText = 'font-family:monospace; font-size:0.8rem;';
     node.value = current;
+    node.addEventListener('input', () => {
+      setEdit(f.key, node.value);
+      syncAriaInvalid(node);
+    });
+    node.addEventListener('blur', () => syncAriaInvalid(node));
   }
-
-  node.addEventListener('input', () => {
-    state.edited.set(f.key, node.value);
-    updateSaveBar();
-  });
-  node.addEventListener('change', () => {
-    state.edited.set(f.key, node.value);
-    updateSaveBar();
-  });
   node.dataset.key = f.key;
-  node.id = `fld-${f.key}`;
+
+  if (f.unit) {
+    return el('div', { class: 'fld-unit-wrap' }, [node, el('span', { class: 'fld-unit' }, f.unit)]);
+  }
   return node;
 }
 
-// One settings row: Setting | Value | Description.
-function fieldRow(f, opts = {}) {
+function fieldRow(f) {
   const tr = el('tr');
 
   const tdLabel = el('td', { class: 'fld-label' });
-  const labelWrap = el('div', { style: 'display:flex; align-items:center; gap:0.5rem;' });
+  const labelWrap = el('div', { class: 'fld-label-row' });
   labelWrap.appendChild(el('label', { for: `fld-${f.key}` }, f.label));
   labelWrap.appendChild(srcBadge(f.key));
   tdLabel.appendChild(labelWrap);
   tr.appendChild(tdLabel);
 
-  const editor = buildEditor(f);
-  if (opts.placeholder) editor.placeholder = opts.placeholder;
-
   const tdEdit = el('td', { class: 'fld-edit' });
-  if (opts.toggle) {
-    const holder = el('div', { style: 'display:flex; gap:0.5rem;' });
-    holder.appendChild(editor);
-    const btn = el('button', { class: 'btn btn-ghost btn-sm', type: 'button' }, 'Show');
-    btn.addEventListener('click', () => {
-      editor.type = editor.type === 'password' ? 'text' : 'password';
-      btn.textContent = editor.type === 'password' ? 'Show' : 'Hide';
-    });
-    holder.appendChild(btn);
-    tdEdit.appendChild(holder);
-  } else {
-    tdEdit.appendChild(editor);
-  }
+  tdEdit.appendChild(buildEditor(f));
   tr.appendChild(tdEdit);
 
   tr.appendChild(el('td', { class: 'fld-hint' }, f.hint || ''));
   return tr;
 }
 
-function fieldsTable(rows) {
+function fieldsTable(rows, title) {
   const table = el('table', { class: 'fields-table' });
   const headRow = el('tr');
   ['Setting', 'Value', 'Description'].forEach((t) => headRow.appendChild(el('th', { scope: 'col' }, t)));
@@ -198,26 +197,20 @@ function fieldsTable(rows) {
   const tbody = el('tbody');
   rows.forEach((r) => tbody.appendChild(r));
   table.appendChild(tbody);
-  // Scrolls sideways on narrow screens instead of widening the page.
-  return el('div', { style: 'overflow-x:auto' }, table);
+  return tableWrap(table, `${title} settings`);
 }
 
-// renderSectionFields puts short fields in a table card and long text fields in full-width editors below it.
 function renderSectionFields(section, root) {
   const short = section.fields.filter((f) => f.type !== 'textarea');
   if (short.length) {
     const card = el('div', { class: 'settings-card' });
-    card.appendChild(fieldsTable(short.map((f) => fieldRow(f))));
+    card.appendChild(fieldsTable(short.map((f) => fieldRow(f)), section.title));
     root.appendChild(card);
   }
   section.fields
     .filter((f) => f.type === 'textarea')
     .forEach((f) => renderTextEditor(root, { key: f.key, title: f.label, desc: f.hint, mono: f.mono }));
 }
-
-// ---------------------------------------------------------------------------
-// Extra widgets per section
-// ---------------------------------------------------------------------------
 
 async function loadStorageUsage() {
   const sizeEl = $('#storage-size');
@@ -232,7 +225,7 @@ async function loadStorageUsage() {
   }
 }
 
-async function cleanStorage() {
+export async function triggerCleanStorage() {
   const ok = await confirmDialog('Delete all downloaded clips and cache? Active downloads are kept.');
   if (!ok) return;
   try {
@@ -249,301 +242,16 @@ function renderStorageCard(root) {
   const row = el('div', { class: 'settings-row' });
   const info = el('div', { class: 'storage-info' });
   info.appendChild(el('span', { class: 'storage-label' }, 'Downloads Folder: '));
-  const size = el('strong', { id: 'storage-size' }, '…');
-  const files = el('span', { class: 'hint', style: 'margin:0', id: 'storage-files' }, '');
-  info.appendChild(size);
-  info.appendChild(files);
+  info.appendChild(el('strong', { id: 'storage-size' }, '…'));
+  info.appendChild(el('span', { class: 'hint hint-inline', id: 'storage-files' }, ''));
   const btn = el('button', { class: 'btn btn-danger btn-sm', type: 'button', id: 'clean-storage-btn' }, 'Clean Downloads');
-  btn.addEventListener('click', cleanStorage);
+  btn.addEventListener('click', triggerCleanStorage);
   row.appendChild(info);
   row.appendChild(btn);
   card.appendChild(row);
   root.appendChild(card);
   loadStorageUsage();
 }
-
-function fmtContext(n) {
-  const v = typeof n === 'string' ? parseInt(n, 10) : n;
-  if (typeof v !== 'number' || !isFinite(v) || v <= 0) return '—';
-  if (v >= 1e6) return (v / 1e6).toFixed(v % 1e6 === 0 ? 0 : 1).replace(/\.0$/, '') + 'M';
-  if (v >= 1e3) return Math.round(v / 1e3) + 'K';
-  return String(v);
-}
-
-function availabilityInfo(avail) {
-  switch ((avail || '').toLowerCase()) {
-    case 'ok': return { cls: 'ok', label: 'ok' };
-    case 'rate_limited': return { cls: 'warn', label: 'rate limited' };
-    case 'slow': return { cls: 'warn', label: 'slow' };
-    case 'dead': return { cls: 'dead', label: 'unavailable' };
-    default: return { cls: 'unknown', label: (avail || 'unknown').replace(/_/g, ' ') };
-  }
-}
-
-function keyStatus() {
-  if (!effectiveValue('GEMINI_API_KEY')) return { dot: 'none', badge: el('span', { class: 'badge' }, 'No Key') };
-  if (state.keyRejected) return { dot: 'broken', badge: el('span', { class: 'badge expired' }, 'Key Rejected') };
-  return { dot: 'ok', badge: el('span', { class: 'badge on' }, 'Configured') };
-}
-
-function renderGeminiCard(root) {
-  const card = el('div', { class: 'pipeline-detail-card' });
-
-  const status = keyStatus();
-  const head = el('div', { class: 'pipeline-detail-head' });
-  const titleWrap = el('div', { class: 'pipeline-detail-title-wrap' });
-  const dot = el('span', { class: `status-dot ${status.dot}` });
-  let badge = status.badge;
-  titleWrap.appendChild(dot);
-  titleWrap.appendChild(el('h3', { class: 'pipeline-detail-title' }, 'Google Gemini'));
-  titleWrap.appendChild(badge);
-  const refreshStatus = () => {
-    const next = keyStatus();
-    dot.className = `status-dot ${next.dot}`;
-    badge.replaceWith(next.badge);
-    badge = next.badge;
-  };
-  head.appendChild(titleWrap);
-  card.appendChild(head);
-
-  // API key
-  const keySection = el('div', { class: 'pipeline-key-section' });
-  keySection.appendChild(el('div', { class: 'pipeline-section-title' }, 'API Key'));
-  keySection.appendChild(el('div', { class: 'pipeline-section-desc' }, 'Google AI Studio key. "Check Key" verifies the saved key.'));
-  const keyRow = el('div', { class: 'pipeline-key-row' });
-  const keyInput = el('input', {
-    type: 'password',
-    placeholder: 'AIzaSy... or AQ.Ab8...',
-    value: effectiveValue('GEMINI_API_KEY'),
-    autocomplete: 'off',
-  });
-  keyInput.addEventListener('input', () => {
-    state.edited.set('GEMINI_API_KEY', keyInput.value);
-    state.keyRejected = false;
-    updateSaveBar();
-    refreshStatus();
-  });
-  const showBtn = el('button', { class: 'btn btn-ghost btn-sm', type: 'button' }, 'Show');
-  showBtn.addEventListener('click', () => {
-    const isPass = keyInput.type === 'password';
-    keyInput.type = isPass ? 'text' : 'password';
-    showBtn.textContent = isPass ? 'Hide' : 'Show';
-  });
-  const checkKeyBtn = el('button', { class: 'btn btn-ghost btn-sm', type: 'button' }, 'Check Key');
-  checkKeyBtn.addEventListener('click', async () => {
-    checkKeyBtn.disabled = true;
-    checkKeyBtn.textContent = 'Checking...';
-    try {
-      const res = await api('GET', '/api/translation');
-      state.keyRejected = !!res.key_rejected;
-      toast(state.keyRejected ? 'Gemini rejected the saved key' : 'Saved key is accepted', state.keyRejected ? 'error' : 'success');
-    } catch (err) {
-      toast(`Key check failed: ${err.message}`, 'error');
-    } finally {
-      renderTranslationSection($('#settings-body'));
-    }
-  });
-  keyRow.appendChild(keyInput);
-  keyRow.appendChild(showBtn);
-  keyRow.appendChild(checkKeyBtn);
-  keySection.appendChild(keyRow);
-  card.appendChild(keySection);
-
-  // Model
-  const modelSection = el('div', { class: 'pipeline-key-section' });
-  const modelHead = el('div', { style: 'display:flex; align-items:center; gap:0.5rem;' });
-  modelHead.appendChild(el('div', { class: 'pipeline-section-title' }, 'Model'));
-  modelHead.appendChild(srcBadge('GEMINI_MODEL'));
-  modelSection.appendChild(modelHead);
-  modelSection.appendChild(el('div', { class: 'pipeline-section-desc' }, `Used for subtitles and @grok. Empty = ${entryOf('GEMINI_MODEL').default || 'default'}.`));
-
-  const modelRow = el('div', { class: 'pipeline-key-row' });
-  const modelInput = el('input', {
-    type: 'text',
-    list: 'gemini-models',
-    placeholder: entryOf('GEMINI_MODEL').default || '',
-    value: effectiveValue('GEMINI_MODEL'),
-    autocomplete: 'off',
-  });
-  const datalist = el('datalist', { id: 'gemini-models' });
-  const modelInfo = el('span', { class: 'status-badge status-unknown' }, 'unknown');
-
-  const currentModel = () => modelInput.value.trim() || entryOf('GEMINI_MODEL').default || '';
-  const showModelInfo = (status) => {
-    const info = availabilityInfo(status);
-    modelInfo.className = `status-badge status-${info.cls}`;
-    modelInfo.textContent = info.label;
-  };
-  const fillCatalog = () => {
-    datalist.textContent = '';
-    (state.models || []).forEach((m) => {
-      datalist.appendChild(el('option', { value: m.id }, `${m.name || m.id} · ${fmtContext(m.context_length)}`));
-    });
-    const m = (state.models || []).find((x) => x.id === currentModel());
-    showModelInfo(m && m.status);
-  };
-  const loadCatalog = async (refresh) => {
-    try {
-      const data = await api('GET', `/api/translation/models${refresh ? '?refresh=true' : ''}`);
-      state.models = data.models || [];
-      fillCatalog();
-    } catch (err) {
-      toast(`Failed to load Gemini models: ${err.message}`, 'error');
-    }
-  };
-
-  modelInput.addEventListener('input', () => {
-    state.edited.set('GEMINI_MODEL', modelInput.value.trim());
-    updateSaveBar();
-    fillCatalog();
-  });
-  modelInput.addEventListener('focus', () => { if (!state.models) loadCatalog(false); });
-
-  const checkModelBtn = el('button', { class: 'btn btn-ghost btn-sm', type: 'button' }, 'Check Model');
-  checkModelBtn.addEventListener('click', async () => {
-    checkModelBtn.disabled = true;
-    checkModelBtn.textContent = 'Checking...';
-    try {
-      const [res] = await api('POST', '/api/translation/models/check', { models: [currentModel()] });
-      showModelInfo(res && res.status);
-    } catch (err) {
-      toast(`Model check failed: ${err.message}`, 'error');
-    } finally {
-      checkModelBtn.disabled = false;
-      checkModelBtn.textContent = 'Check Model';
-    }
-  });
-  const reloadBtn = el('button', { class: 'btn btn-ghost btn-sm', type: 'button', title: 'Reload the model list from Gemini' }, 'Reload List');
-  reloadBtn.addEventListener('click', () => loadCatalog(true));
-
-  modelRow.appendChild(modelInput);
-  modelRow.appendChild(modelInfo);
-  modelRow.appendChild(checkModelBtn);
-  modelRow.appendChild(reloadBtn);
-  modelSection.appendChild(modelRow);
-  modelSection.appendChild(datalist);
-  card.appendChild(modelSection);
-  if (state.models) fillCatalog();
-
-  root.appendChild(card);
-}
-
-async function runTranslationTest(text, resultEl, btn) {
-  btn.disabled = true;
-  btn.textContent = 'Testing...';
-  resultEl.textContent = '';
-
-  const body = { text, target_lang: 'ru' };
-  if (state.edited.has('GEMINI_API_KEY')) body.api_key = state.edited.get('GEMINI_API_KEY');
-  if (state.edited.has('GEMINI_MODEL')) body.model = state.edited.get('GEMINI_MODEL');
-  if (state.edited.has('TRANSLATION_PROMPT')) body.prompt = state.edited.get('TRANSLATION_PROMPT');
-
-  let res;
-  try {
-    res = await api('POST', '/api/translation/test', body);
-  } catch (err) {
-    res = { ok: false, error: err.message };
-  }
-  btn.disabled = false;
-  btn.textContent = 'Test';
-
-  resultEl.appendChild(el('div', { class: `timeline-step ${res.ok ? 'ok' : 'err'}` }, [
-    el('div', { class: 'timeline-step-head' }, [
-      el('span', { class: 'timeline-step-title' }, res.model || 'Gemini'),
-      el('span', { class: 'timeline-step-meta' }, [
-        el('span', { class: 'timeline-latency' }, res.latency_ms !== undefined ? `${res.latency_ms}ms` : ''),
-        el('span', { class: `timeline-status-badge ${res.ok ? 'ok' : 'err'}` }, res.ok ? 'OK' : 'FAIL'),
-      ]),
-    ]),
-    el('div', { class: 'timeline-step-body' }, res.ok ? res.result : (res.error || 'Unknown error')),
-  ]));
-}
-
-function renderTranslationGeneralCard(root) {
-  const card = el('div', { class: 'trans-general-card' });
-  const grid = el('div', { class: 'trans-general-grid' });
-
-  const fRu = FIELD('SUBS_SOURCE_PREF_RU', 'RU Source Priority', 'text', { mono: true, placeholder: 'ko, ja, en', hint: 'Preferred source languages' });
-  const colRu = el('div', { class: 'trans-col' });
-  const headRu = el('div', { class: 'trans-col-head' });
-  headRu.appendChild(el('label', { for: `fld-${fRu.key}` }, fRu.label));
-  headRu.appendChild(srcBadge(fRu.key));
-  const editRu = buildEditor(fRu);
-  colRu.appendChild(headRu);
-  colRu.appendChild(editRu);
-  if (fRu.hint) colRu.appendChild(el('span', { class: 'fld-hint' }, fRu.hint));
-  grid.appendChild(colRu);
-
-  const fTimeout = FIELD('TRANSLATION_TIMEOUT', 'Request Timeout', 'number', { unit: 'sec', hint: 'Per Gemini request' });
-  const colTimeout = el('div', { class: 'trans-col' });
-  const headTimeout = el('div', { class: 'trans-col-head' });
-  headTimeout.appendChild(el('label', { for: `fld-${fTimeout.key}` }, fTimeout.label));
-  headTimeout.appendChild(srcBadge(fTimeout.key));
-  const editTimeout = buildEditor(fTimeout);
-  colTimeout.appendChild(headTimeout);
-  colTimeout.appendChild(editTimeout);
-  if (fTimeout.hint) colTimeout.appendChild(el('span', { class: 'fld-hint' }, fTimeout.hint));
-  grid.appendChild(colTimeout);
-
-  const fYouTube = FIELD('SUBS_YOUTUBE_ONLY', 'YouTube Auto-translate Only', 'bool', { hint: 'Skip Gemini' });
-  const colYouTube = el('div', { class: 'trans-col' });
-  const headYouTube = el('label', { class: 'trans-col-head trans-toggle' });
-  const editYouTube = buildEditor(fYouTube);
-  headYouTube.appendChild(editYouTube);
-  headYouTube.appendChild(el('span', null, fYouTube.label));
-  headYouTube.appendChild(srcBadge(fYouTube.key));
-  colYouTube.appendChild(headYouTube);
-  if (fYouTube.hint) colYouTube.appendChild(el('span', { class: 'fld-hint' }, fYouTube.hint));
-  grid.appendChild(colYouTube);
-
-  card.appendChild(grid);
-  root.appendChild(card);
-}
-
-
-function renderTranslationTestCard(root) {
-  const card = el('div', { class: 'pipeline-test-card' });
-  const head = el('div', { class: 'pipeline-card-header' });
-  head.appendChild(el('h3', null, 'Test Translation'));
-  card.appendChild(head);
-
-  const form = el('div', { class: 'pipeline-test-form' });
-  const row = el('div', { class: 'pipeline-test-row' });
-  const input = el('input', {
-    type: 'text',
-    class: 'pipeline-test-input',
-    placeholder: '리브 미모 난리도 아니야',
-    value: '리브 미모 난리도 아니야',
-  });
-  const btn = el('button', { class: 'btn btn-primary btn-sm', type: 'button' }, 'Test');
-  row.appendChild(input);
-  row.appendChild(btn);
-  form.appendChild(row);
-
-  const result = el('div');
-  form.appendChild(result);
-  card.appendChild(form);
-  btn.addEventListener('click', () => runTranslationTest(input.value, result, btn));
-
-  root.appendChild(card);
-}
-
-function renderTranslationSection(root) {
-  root.textContent = '';
-  renderTranslationGeneralCard(root);
-  renderGeminiCard(root);
-  renderTextEditor(root, {
-    key: 'TRANSLATION_PROMPT',
-    title: 'Translation Prompt',
-    desc: 'System prompt sent to Gemini with every subtitle translation.',
-    collapsed: true,
-  });
-  renderTranslationTestCard(root);
-}
-
-// ---------------------------------------------------------------------------
-// System section
-// ---------------------------------------------------------------------------
 
 function renderSystemSection(root) {
   const table = el('table');
@@ -563,15 +271,9 @@ function renderSystemSection(root) {
     tbody.appendChild(tr);
   });
   table.appendChild(tbody);
-  root.appendChild(tableWrap(table));
+  root.appendChild(tableWrap(table, 'System configuration'));
 }
 
-// ---------------------------------------------------------------------------
-// Page assembly, load and save
-// ---------------------------------------------------------------------------
-
-// renderTextEditor edits a long setting (prompt, user agent list) at full width. The field grows with its
-// content up to 70% of the viewport; mono keeps one item per line without wrapping.
 function renderTextEditor(root, { key, title, desc, mono = false, collapsed = false }) {
   const details = el('details', { class: 'pipeline-prompt-details' });
   details.open = !collapsed;
@@ -580,31 +282,20 @@ function renderTextEditor(root, { key, title, desc, mono = false, collapsed = fa
   summary.appendChild(srcBadge(key));
 
   const area = el('textarea', {
+    id: `fld-${key}`,
     class: `text-editor${mono ? ' mono' : ''}`,
+    'aria-label': title,
     spellcheck: 'false',
     placeholder: 'Empty = built-in default',
   });
   if (mono) area.wrap = 'off';
   area.value = effectiveValue(key);
-  // field-sizing: content in CSS does this natively; JS only for browsers without it.
-  const fit = CSS.supports('field-sizing', 'content') ? () => {} : () => {
-    if (!area.offsetParent) return;
-    area.style.height = 'auto';
-    area.style.height = `${Math.min(area.scrollHeight + 2, window.innerHeight * 0.7)}px`;
-  };
-  area.addEventListener('input', () => {
-    state.edited.set(key, area.value);
-    updateSaveBar();
-    fit();
-  });
-  details.addEventListener('toggle', fit);
+  area.addEventListener('input', () => setEdit(key, area.value));
 
   const resetBtn = el('button', { class: 'btn btn-ghost btn-sm', type: 'button' }, 'Reset to Default');
   resetBtn.addEventListener('click', () => {
     area.value = entryOf(key).default || '';
-    state.edited.set(key, area.value);
-    updateSaveBar();
-    fit();
+    setEdit(key, area.value);
   });
 
   const body = el('div', { class: 'pipeline-prompt-body' });
@@ -614,7 +305,21 @@ function renderTextEditor(root, { key, title, desc, mono = false, collapsed = fa
   details.appendChild(summary);
   details.appendChild(body);
   root.appendChild(details);
-  requestAnimationFrame(fit);
+}
+
+function translationCtx() {
+  return {
+    edited: state.edited,
+    entryOf,
+    effectiveValue,
+    setEdit,
+    srcBadge,
+    buildEditor,
+    renderTextEditor,
+    getKeyRejected: () => keyState.get(),
+    setKeyRejected: (v) => keyState.set(v),
+    isActive: () => state.active === 'translation',
+  };
 }
 
 function renderSectionBody(sectionId) {
@@ -623,7 +328,7 @@ function renderSectionBody(sectionId) {
   body.textContent = '';
 
   const section = SECTIONS.find((s) => s.id === sectionId) || SECTIONS[0];
-  const card = el('div', { class: 'settings-card' });
+  body.setAttribute('aria-labelledby', `subtab-${section.id}`);
 
   switch (section.extra) {
     case 'storage':
@@ -637,15 +342,24 @@ function renderSectionBody(sectionId) {
       renderTextEditor(body, { key: 'GROK_OPINION_PROMPT', title: 'Opinion Prompt', desc: 'Instructions for "@grok мнение".', collapsed: true });
       break;
     case 'translation':
-      renderTranslationSection(body);
+      renderTranslation(body, translationCtx());
       break;
-    case 'system':
+    case 'system': {
+      const card = el('div', { class: 'settings-card' });
       renderSystemSection(card);
       body.appendChild(card);
       break;
+    }
     default:
       renderSectionFields(section, body);
   }
+}
+
+function selectSubtab(id, moveFocus = false) {
+  state.active = id;
+  renderSubtabs();
+  renderSectionBody(id);
+  if (moveFocus) $(`#subtab-${id}`)?.focus();
 }
 
 function renderSubtabs() {
@@ -653,40 +367,80 @@ function renderSubtabs() {
   if (!host) return;
   host.textContent = '';
   SECTIONS.forEach((s) => {
-    const b = el('button', { class: `subtab${s.id === state.active ? ' active' : ''}`, type: 'button' }, s.title);
-    b.id = `subtab-${s.id}`;
-    b.addEventListener('click', () => {
-      state.active = s.id;
-      renderSubtabs();
-      renderSectionBody(s.id);
-    });
+    const active = s.id === state.active;
+    const b = el('button', {
+      id: `subtab-${s.id}`,
+      class: `subtab${active ? ' active' : ''}`,
+      type: 'button',
+      role: 'tab',
+      'aria-selected': String(active),
+      'aria-controls': 'settings-body',
+      tabindex: active ? '0' : '-1',
+    }, s.title);
+    b.addEventListener('click', () => selectSubtab(s.id));
     host.appendChild(b);
   });
 }
 
 export async function loadConfig() {
+  loadController?.abort();
+  const controller = new AbortController();
+  loadController = controller;
   try {
-    const [data, transConfig] = await Promise.all([
-      api('GET', '/api/settings'),
-      api('GET', '/api/translation').catch(() => null),
-    ]);
+    const data = await api('GET', '/api/settings', undefined, { signal: controller.signal });
     state.entries = new Map(data.settings.map((e) => [e.key, e]));
     state.system = data.system || [];
-    state.keyRejected = !!(transConfig && transConfig.key_rejected);
-    if (state.active === 'providers' || !SECTIONS.some((s) => s.id === state.active)) {
-      state.active = 'translation';
+    // Drop edited entries that already match the server's saved value.
+    for (const [k, v] of state.edited.entries()) {
+      if (String(v) === String(entryOf(k).value ?? '')) {
+        state.edited.delete(k);
+      }
     }
-    state.edited.clear();
+    if (!SECTIONS.some((s) => s.id === state.active)) {
+      state.active = 'downloads';
+    }
     updateSaveBar();
     renderSubtabs();
     renderSectionBody(state.active);
   } catch (err) {
+    if (err.name === 'AbortError') return;
     toast(`Failed to load settings: ${err.message}`, 'error');
   }
 }
 
+function validateEdits() {
+  for (const [key, raw] of state.edited.entries()) {
+    if (raw === '') continue; // empty resets to default
+    const e = entryOf(key);
+    if (e.min !== undefined || e.max !== undefined) {
+      const n = Number(raw);
+      if (!Number.isFinite(n) || !Number.isInteger(n)) {
+        return `${key} must be an integer`;
+      }
+      if (e.min !== undefined && n < e.min) {
+        return `${key} must be at least ${e.min}`;
+      }
+      if (e.max !== undefined && n > e.max) {
+        return `${key} must be at most ${e.max}`;
+      }
+    }
+    const input = $(`#fld-${key}`);
+    if (input && typeof input.checkValidity === 'function' && !input.checkValidity()) {
+      input.setAttribute('aria-invalid', 'true');
+      input.focus();
+      return `${key}: ${input.validationMessage || 'invalid value'}`;
+    }
+  }
+  return null;
+}
+
 async function saveChanges() {
   if (!isDirty()) return;
+  const errMsg = validateEdits();
+  if (errMsg) {
+    toast(errMsg, 'error');
+    return;
+  }
   const payload = {};
   state.edited.forEach((v, k) => { payload[k] = v; });
   try {
@@ -699,16 +453,37 @@ async function saveChanges() {
   }
 }
 
-// openSection makes the next settings render show the given subtab.
+// openSection selects the target subtab before the Settings tab is shown.
 export function openSection(id) {
   if (SECTIONS.some((s) => s.id === id)) state.active = id;
 }
 
 export function initSettings() {
+  $('#settings-subtabs')?.addEventListener('keydown', (e) => {
+    const idx = SECTIONS.findIndex((s) => s.id === state.active);
+    if (idx < 0) return;
+    const next = {
+      ArrowRight: (idx + 1) % SECTIONS.length,
+      ArrowLeft: (idx - 1 + SECTIONS.length) % SECTIONS.length,
+      Home: 0,
+      End: SECTIONS.length - 1,
+    }[e.key];
+    if (next === undefined) return;
+    e.preventDefault();
+    selectSubtab(SECTIONS[next].id, true);
+  });
+
   $('#settings-save-btn')?.addEventListener('click', saveChanges);
   $('#settings-revert-btn')?.addEventListener('click', () => {
     state.edited.clear();
     updateSaveBar();
     renderSectionBody(state.active);
+  });
+
+  window.addEventListener('beforeunload', (e) => {
+    if (isDirty()) {
+      e.preventDefault();
+      e.returnValue = '';
+    }
   });
 }

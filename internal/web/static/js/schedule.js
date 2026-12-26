@@ -1,4 +1,4 @@
-import { $, $$, el, tableWrap } from './api.js';
+import { $, el, tableWrap, safeLink, debounce } from './api.js';
 import { getReleasesList } from './releases.js';
 import { getArtistsList } from './artists.js';
 
@@ -50,13 +50,12 @@ export function renderSchedule() {
   const genderFilter = $('#sched-gender')?.value || '';
   const searchFilter = $('#sched-search')?.value.trim().toLowerCase() || '';
 
-  // Filter releases for this month
   const monthReleases = releases.filter((r) => {
     if (!r.date || !r.date.startsWith(monthPrefix)) return false;
 
     if (genderFilter) {
       const art = artistMap.get((r.artist || '').toLowerCase());
-      if (art && art.gender !== genderFilter) return false;
+      if (!art || art.gender !== genderFilter) return false;
     }
 
     if (searchFilter) {
@@ -67,19 +66,17 @@ export function renderSchedule() {
     return true;
   });
 
-  // Sort chronologically (oldest date first for schedule feed)
   monthReleases.sort((a, b) => a.date.localeCompare(b.date) || a.id - b.id);
 
   countEl.textContent = `${monthReleases.length} releases`;
 
   if (!monthReleases.length) {
-    box.appendChild(
-      el('p', { class: 'empty' }, `No releases scheduled for ${monthLabel()}.`)
-    );
+    box.appendChild(el('p', { class: 'empty' }, `No releases scheduled for ${monthLabel()}.`));
     return;
   }
 
-  const todayStr = `${new Date().getFullYear()}-${pad2(new Date().getMonth() + 1)}-${pad2(new Date().getDate())}`;
+  const now = new Date();
+  const todayStr = `${now.getFullYear()}-${pad2(now.getMonth() + 1)}-${pad2(now.getDate())}`;
 
   const table = el('table');
   const thead = el('thead');
@@ -96,54 +93,47 @@ export function renderSchedule() {
     const isToday = r.date === todayStr;
     const tr = el('tr', { class: isToday ? 'is-today' : r.date < todayStr ? 'is-past' : '' });
 
-    // 1. Date + Relative tag
-    const tdDate = el('td', { class: 'date', style: 'white-space:nowrap' });
+    const tdDate = el('td', { class: 'date nowrap' });
     tdDate.appendChild(document.createTextNode(r.date));
     tdDate.appendChild(getRelativeDateBadge(r.date));
     tr.appendChild(tdDate);
 
-    // 2. Day of week
-    const tdDay = el('td', { style: 'color:var(--muted);white-space:nowrap' }, getDayOfWeek(r.date));
-    tr.appendChild(tdDay);
+    tr.appendChild(el('td', { class: 'muted nowrap' }, getDayOfWeek(r.date)));
 
-    // 3. Artist name with gender badge
     const tdArtist = el('td');
     tdArtist.appendChild(el('span', { class: 'artist-name' }, r.artist));
 
     const artObj = artistMap.get((r.artist || '').toLowerCase());
     if (artObj?.gender) {
-      const gBadge = el('span', { class: `badge ${artObj.gender}`, style: 'margin-left:0.45rem' }, artObj.gender);
-      tdArtist.appendChild(gBadge);
+      tdArtist.appendChild(el('span', { class: `badge badge-gap ${artObj.gender}` }, artObj.gender));
     }
     tr.appendChild(tdArtist);
 
-    // 4. Title
-    const tdTitle = el('td', { class: 'title-cell' }, r.title);
-    tr.appendChild(tdTitle);
+    tr.appendChild(el('td', { class: 'title-cell' }, r.title));
 
-    // 5. Title Track
     const tdTrack = el('td');
     if (r.title_track && r.title_track !== r.title) {
-      tdTrack.appendChild(el('span', { style: 'color:var(--ink)' }, r.title_track));
+      tdTrack.appendChild(el('span', { class: 'ink' }, r.title_track));
     } else {
-      tdTrack.appendChild(el('span', { style: 'color:var(--muted)' }, '—'));
+      tdTrack.appendChild(el('span', { class: 'muted' }, '—'));
     }
     tr.appendChild(tdTrack);
 
-    // 6. Links
-    const tdLinks = el('td', { style: 'white-space:nowrap' });
+    const tdLinks = el('td', { class: 'nowrap' });
+    const mvHref = safeLink(r.mv);
+    const spHref = safeLink(r.spotify);
     let hasLinks = false;
-    if (r.mv) {
-      tdLinks.appendChild(el('a', { href: r.mv, target: '_blank', rel: 'noopener' }, 'MV'));
+    if (mvHref) {
+      tdLinks.appendChild(el('a', { href: mvHref, target: '_blank', rel: 'noopener noreferrer' }, 'MV'));
       hasLinks = true;
     }
-    if (r.spotify) {
+    if (spHref) {
       if (hasLinks) tdLinks.appendChild(document.createTextNode(' · '));
-      tdLinks.appendChild(el('a', { href: r.spotify, target: '_blank', rel: 'noopener' }, 'Spotify'));
+      tdLinks.appendChild(el('a', { href: spHref, target: '_blank', rel: 'noopener noreferrer' }, 'Spotify'));
       hasLinks = true;
     }
     if (!hasLinks) {
-      tdLinks.appendChild(el('span', { style: 'color:var(--muted)' }, '—'));
+      tdLinks.appendChild(el('span', { class: 'muted' }, '—'));
     }
     tr.appendChild(tdLinks);
 
@@ -151,13 +141,12 @@ export function renderSchedule() {
   });
 
   table.appendChild(tbody);
-  const wrap = tableWrap(table);
+  const wrap = tableWrap(table, `Release schedule for ${monthLabel()}`);
   box.appendChild(wrap);
   scrollToToday(wrap);
 }
 
-// scrollToToday scrolls the table so today's (or the next upcoming) release sits near the top,
-// keeping one earlier row in view for context.
+// scrollToToday places today's (or the next upcoming) release near the top with one earlier row for context.
 function scrollToToday(wrap) {
   const rows = [...wrap.querySelectorAll('tbody tr')];
   const idx = rows.findIndex((tr) => !tr.classList.contains('is-past'));
@@ -196,10 +185,11 @@ export function initSchedule() {
 
   const searchInput = $('#sched-search');
   const clearBtn = $('#sched-search-clear');
+  const debouncedRender = debounce(renderSchedule, 150);
 
   searchInput?.addEventListener('input', () => {
     if (clearBtn) clearBtn.hidden = !searchInput.value;
-    renderSchedule();
+    debouncedRender();
   });
 
   clearBtn?.addEventListener('click', () => {

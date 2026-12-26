@@ -2,7 +2,6 @@ package web
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 	"strings"
 	"time"
@@ -16,21 +15,20 @@ func (s *Server) translationConfig(ctx context.Context) translate.Config {
 
 // getTranslationConfig reports whether Gemini refuses the stored key.
 func (s *Server) getTranslationConfig(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, map[string]any{"key_rejected": translate.KeyRejected(r.Context(), s.translationConfig(r.Context()).Key)})
+	writeJSON(w, http.StatusOK, map[string]any{"key_rejected": translate.KeyRejected(r.Context(), s.translationConfig(r.Context()).Key)})
 }
 
 // testTranslation translates one sample line with the stored config, overridden by unsaved panel edits.
 func (s *Server) testTranslation(w http.ResponseWriter, r *http.Request) {
-	var req struct {
+	req, ok := decodeJSON[struct {
 		Text       string `json:"text"`
 		TargetLang string `json:"target_lang"`
 		VideoTitle string `json:"video_title"`
 		Key        string `json:"api_key"`
 		Model      string `json:"model"`
 		Prompt     string `json:"prompt"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, "invalid request body", http.StatusBadRequest)
+	}](w, r)
+	if !ok {
 		return
 	}
 
@@ -64,7 +62,7 @@ func (s *Server) testTranslation(w http.ResponseWriter, r *http.Request) {
 	} else {
 		out["result"] = texts[0]
 	}
-	writeJSON(w, out)
+	writeJSON(w, http.StatusOK, out)
 }
 
 // isMaskedKey reports whether the value looks like a masked key echoed back by the UI.
@@ -73,11 +71,11 @@ func isMaskedKey(key string) bool {
 }
 
 func maskKey(key string) string {
-	if len(key) <= 8 {
-		if len(key) == 0 {
-			return ""
-		}
+	if len(key) == 0 {
+		return ""
+	}
+	if len(key) <= 12 {
 		return "••••••••"
 	}
-	return key[:6] + "••••••••" + key[len(key)-4:]
+	return key[:4] + "••••••••" + key[len(key)-4:]
 }
