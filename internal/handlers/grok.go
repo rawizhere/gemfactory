@@ -6,6 +6,8 @@ import (
 	"math/rand/v2"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf16"
 
 	"log/slog"
 
@@ -37,6 +39,12 @@ var grokFailReplies = []string{
 	"Сервер молчит, а без него я так себе собеседник.",
 	"Не сейчас. Даже у меня бывают выходные.",
 }
+
+const (
+	// maxReplyUnits stays under Telegram's limit of 4096.
+	maxReplyUnits   = 4000
+	grokSendTimeout = 30 * time.Second
+)
 
 type GrokHandlers struct {
 	*BaseHandler
@@ -70,7 +78,7 @@ func (h *GrokHandlers) Run(ctx context.Context, message *telego.Message, mode Gr
 		quote = message.Quote.Text
 	}
 	if strings.TrimSpace(replyText) == "" && strings.TrimSpace(quote) == "" {
-		_, _ = h.TG.SendMessageRaw(ctx, message.Chat.ID, "не коменчу фотки", replyMsg.MessageID)
+		h.reply(ctx, message.Chat.ID, "не коменчу фотки", replyMsg.MessageID)
 		return
 	}
 
@@ -85,7 +93,7 @@ func (h *GrokHandlers) Run(ctx context.Context, message *telego.Message, mode Gr
 		allowed, shouldNotify := h.limiter.Check(userID, rateLimit, time.Minute)
 		if !allowed {
 			if shouldNotify {
-				_, _ = h.TG.SendMessageRaw(ctx, message.Chat.ID, "Мне лень", message.MessageID)
+				h.reply(ctx, message.Chat.ID, "Мне лень", message.MessageID)
 			}
 			return
 		}
@@ -109,17 +117,59 @@ func (h *GrokHandlers) Run(ctx context.Context, message *telego.Message, mode Gr
 
 	h.TG.SendTyping(ctx, message.Chat.ID, message.MessageThreadID)
 
-	resp, err := translate.Complete(ctx, cfg, prompt, targetText, mode.temperature)
-	if err != nil {
-		h.Logger.Error("grok request failed", slog.Any("error", err), slog.String("mode", mode.key.Name))
-		// The handler timeout may have fired; the apology still goes out.
-		sendCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	h.background(func(appCtx context.Context) {
+		callCtx, cancel := context.WithTimeout(appCtx, cfg.Timeout)
 		defer cancel()
-		_, _ = h.TG.SendMessageRaw(sendCtx, message.Chat.ID, grokFailReplies[rand.N(len(grokFailReplies))], message.MessageID)
-		return
-	}
+		resp, err := translate.Complete(callCtx, cfg, prompt, targetText, mode.temperature)
+		if appCtx.Err() != nil {
+			return
+		}
 
-	_, _ = h.TG.SendMessageRaw(ctx, message.Chat.ID, html.EscapeString(resp), replyMsg.MessageID)
+		sendCtx, cancelSend := context.WithTimeout(appCtx, grokSendTimeout)
+		defer cancelSend()
+		if err != nil {
+			h.Logger.Error("grok request failed", slog.Any("error", err), slog.String("mode", mode.key.Name))
+			h.reply(sendCtx, message.Chat.ID, grokFailReplies[rand.N(len(grokFailReplies))], message.MessageID)
+			return
+		}
+		h.reply(sendCtx, message.Chat.ID, resp, replyMsg.MessageID)
+	})
+}
+
+func (h *GrokHandlers) reply(ctx context.Context, chatID int64, text string, replyTo int) {
+	for _, part := range splitText(text, maxReplyUnits) {
+		if _, err := h.TG.SendMessageRaw(ctx, chatID, html.EscapeString(part), replyTo); err != nil {
+			h.Logger.Error("failed to send grok reply", slog.Int64("chat_id", chatID), slog.Any("error", err))
+			return
+		}
+	}
+}
+
+func splitText(s string, limit int) []string {
+	var parts []string
+	for s = strings.TrimSpace(s); s != ""; s = strings.TrimSpace(s) {
+		cut := utf16Prefix(s, limit)
+		if cut < len(s) {
+			if i := strings.LastIndexByte(s[:cut], '\n'); i > cut/2 {
+				cut = i
+			} else if i := strings.LastIndexFunc(s[:cut], unicode.IsSpace); i > cut/2 {
+				cut = i
+			}
+		}
+		parts = append(parts, strings.TrimSpace(s[:cut]))
+		s = s[cut:]
+	}
+	return parts
+}
+
+func utf16Prefix(s string, limit int) int {
+	units := 0
+	for i, r := range s {
+		if units += max(utf16.RuneLen(r), 1); units > limit {
+			return i
+		}
+	}
+	return len(s)
 }
 
 func truncateRunes(s string, n int) string {

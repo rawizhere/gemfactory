@@ -7,11 +7,21 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+
+	"log/slog"
 
 	"github.com/mymmrac/telego"
 
 	"gemfactory/internal/model"
 	"gemfactory/internal/service"
+)
+
+const (
+	addArtistUsage = "Usage: /add_artist &lt;names&gt; [-f|-m]"
+
+	parseTimeout  = 10 * time.Minute
+	noticeTimeout = 10 * time.Second
 )
 
 type AdminHandlers struct {
@@ -43,24 +53,22 @@ func (h *AdminHandlers) AddArtist(ctx context.Context, message *telego.Message) 
 		return
 	}
 
-	parts := strings.Fields(message.Text)
-	if len(parts) < 3 {
-		_ = h.TG.SendMessage(ctx, message.Chat.ID, "Usage: /add_artist <names> [-f|-m]")
+	names, flag := cutLastWord(commandArgs(message.Text))
+	if flag == "" {
+		_ = h.TG.SendMessage(ctx, message.Chat.ID, addArtistUsage)
 		return
 	}
-
-	args := parts[1:]
-	flag := args[len(args)-1]
-	isFemale := flag == "-f"
 	if flag != "-f" && flag != "-m" {
 		_ = h.TG.SendMessage(ctx, message.Chat.ID, "Please specify gender flag: -f or -m")
 		return
 	}
+	artistNames := parseArtistList(names)
+	if len(artistNames) == 0 {
+		_ = h.TG.SendMessage(ctx, message.Chat.ID, addArtistUsage)
+		return
+	}
 
-	artistNamesStr := strings.Join(args[:len(args)-1], " ")
-	artistNames := h.parseArtistList(artistNamesStr)
-
-	count, err := h.Services.Artist.Add(ctx, artistNames, isFemale)
+	count, err := h.Services.Artist.Add(ctx, artistNames, flag == "-f")
 	if err != nil {
 		h.HandleError(ctx, message.Chat.ID, err, "Failed to add artists")
 		return
@@ -74,14 +82,11 @@ func (h *AdminHandlers) RemoveArtist(ctx context.Context, message *telego.Messag
 		return
 	}
 
-	parts := strings.Fields(message.Text)
-	if len(parts) < 2 {
-		_ = h.TG.SendMessage(ctx, message.Chat.ID, "Usage: /remove_artist <names>")
+	artistNames := parseArtistList(commandArgs(message.Text))
+	if len(artistNames) == 0 {
+		_ = h.TG.SendMessage(ctx, message.Chat.ID, "Usage: /remove_artist &lt;names&gt;")
 		return
 	}
-
-	artistNamesStr := strings.Join(parts[1:], " ")
-	artistNames := h.parseArtistList(artistNamesStr)
 
 	count, err := h.Services.Artist.Deactivate(ctx, artistNames)
 	if err != nil {
@@ -98,7 +103,7 @@ func (h *AdminHandlers) Parse(ctx context.Context, message *telego.Message) {
 	}
 
 	args := strings.Fields(message.Text)[1:]
-	now := time.Now()
+	now := time.Now().In(h.Config.Location())
 	query, year := strings.ToLower(now.Month().String())+"-"+strconv.Itoa(now.Year()), ""
 	switch {
 	case len(args) == 1 && isYear(args[0]):
@@ -114,27 +119,37 @@ func (h *AdminHandlers) Parse(ctx context.Context, message *telego.Message) {
 
 	_ = h.TG.SendMessage(ctx, message.Chat.ID, fmt.Sprintf("Running parser for %s...", query))
 
-	go func() {
-		bgCtx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
-		defer cancel()
+	h.background(func(appCtx context.Context) {
+		h.runParse(appCtx, message.Chat.ID, query, year)
+	})
+}
 
-		var count int
-		var err error
-		if year != "" {
-			count, err = h.Services.Release.ParseReleasesForYear(bgCtx, year)
-		} else {
-			count, err = h.Services.Release.ParseReleasesForMonth(bgCtx, query)
-		}
-		if errors.Is(err, service.ErrParseRunning) {
-			_ = h.TG.SendMessage(bgCtx, message.Chat.ID, "The parser is already running. Try again when it finishes")
-			return
-		}
-		if err != nil {
-			h.HandleError(context.WithoutCancel(bgCtx), message.Chat.ID, fmt.Errorf("%s: %w", query, err), "Parser error")
-			return
-		}
-		_ = h.TG.SendMessage(bgCtx, message.Chat.ID, fmt.Sprintf("Parsing complete for %s. Found %d releases", query, count))
-	}()
+func (h *AdminHandlers) runParse(appCtx context.Context, chatID int64, query, year string) {
+	ctx, cancel := context.WithTimeout(appCtx, parseTimeout)
+	defer cancel()
+
+	var count int
+	var err error
+	if year != "" {
+		count, err = h.Services.Release.ParseReleasesForYear(ctx, year)
+	} else {
+		count, err = h.Services.Release.ParseReleasesForMonth(ctx, query)
+	}
+	if appCtx.Err() != nil {
+		h.Logger.Info("Parser stopped by shutdown", slog.String("query", query))
+		return
+	}
+
+	noticeCtx, cancelNotice := context.WithTimeout(appCtx, noticeTimeout)
+	defer cancelNotice()
+	switch {
+	case errors.Is(err, service.ErrParseRunning):
+		_ = h.TG.SendMessage(noticeCtx, chatID, "The parser is already running. Try again when it finishes")
+	case err != nil:
+		h.HandleError(noticeCtx, chatID, fmt.Errorf("%s: %w", query, err), "Parser error")
+	default:
+		_ = h.TG.SendMessage(noticeCtx, chatID, fmt.Sprintf("Parsing complete for %s. Found %d releases", query, count))
+	}
 }
 
 func isYear(s string) bool {
@@ -147,8 +162,16 @@ func (h *AdminHandlers) Metrics(ctx context.Context, message *telego.Message) {
 	if !h.IsAdmin(ctx, message.From) {
 		return
 	}
-	fCount, mCount, tCount, _ := h.Services.Artist.GetCounts(ctx)
-	rCount, _ := h.Services.Release.GetTotalReleaseCount(ctx)
+	fCount, mCount, tCount, err := h.Services.Artist.GetCounts(ctx)
+	if err != nil {
+		h.HandleError(ctx, message.Chat.ID, err, "Failed to count artists")
+		return
+	}
+	rCount, err := h.Services.Release.GetTotalReleaseCount(ctx)
+	if err != nil {
+		h.HandleError(ctx, message.Chat.ID, err, "Failed to count releases")
+		return
+	}
 
 	text := fmt.Sprintf("<b>GemFactory Metrics:</b>\n\n"+
 		"Total Artists: %d\n"+
@@ -174,12 +197,15 @@ func (h *AdminHandlers) Export(ctx context.Context, message *telego.Message) {
 	_ = h.TG.SendMessage(ctx, message.Chat.ID, list.HTML())
 }
 
-func (h *AdminHandlers) parseArtistList(input string) []string {
-	r := strings.NewReplacer("/", ",", ";", ",", "\n", ",")
-	parts := strings.Split(r.Replace(input), ",")
+func cutLastWord(s string) (rest, last string) {
+	i := strings.LastIndexFunc(s, unicode.IsSpace)
+	return s[:max(i, 0)], strings.TrimSpace(s[max(i, 0):])
+}
+
+func parseArtistList(input string) []string {
 	var result []string
-	for _, p := range parts {
-		if s := strings.TrimSpace(p); s != "" {
+	for _, p := range strings.FieldsFunc(input, func(r rune) bool { return strings.ContainsRune(",/;\n", r) }) {
+		if s := strings.Join(strings.Fields(p), " "); s != "" {
 			result = append(result, s)
 		}
 	}

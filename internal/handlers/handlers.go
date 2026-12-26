@@ -20,8 +20,8 @@ type Handlers struct {
 	Grok  *GrokHandlers
 }
 
-func New(services *service.Services, config *config.Config, keyboard *keyboard.Manager, logger *slog.Logger, tg *telegram.Client, downloads *downloader.Service) *Handlers {
-	base := NewBaseHandler(services, config, keyboard, logger, tg)
+func New(services *service.Services, config *config.Config, keyboard *keyboard.Manager, logger *slog.Logger, tg *telegram.Client, downloads *downloader.Service, spawn SpawnFunc) *Handlers {
+	base := NewBaseHandler(services, config, keyboard, logger, tg, spawn)
 
 	user := NewUserHandlers(base)
 	admin := NewAdminHandlers(base)

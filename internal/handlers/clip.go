@@ -38,8 +38,8 @@ const (
 )
 
 type pendingClipWidget struct {
-	url          string
-	replyToMsgID int
+	req     downloader.ClipRequest
+	replyTo int
 }
 
 type ClipHandlers struct {
@@ -78,7 +78,7 @@ func (h *ClipHandlers) DirectLink(ctx context.Context, message *telego.Message, 
 	chatID := message.Chat.ID
 	req := downloader.DirectRequest(rawURL, message.Text)
 	needsClipBuilder := req.CaptionLang == "" && h.boolSetting(ctx, settings.WidgetClipEnabled)
-	if needsClipBuilder && h.sendClipWidget(ctx, chatID, rawURL, message.MessageID) {
+	if needsClipBuilder && h.sendClipWidget(ctx, chatID, req, message.MessageID) {
 		return
 	}
 	if downloader.IsDirectDownloadURL(rawURL) {
@@ -149,7 +149,7 @@ func (h *ClipHandlers) handleClipCommand(ctx context.Context, message *telego.Me
 
 	args := strings.Fields(message.Text)[1:]
 	if len(args) == 1 && h.boolSetting(ctx, settings.WidgetClipEnabled) {
-		if u := downloader.ExtractFirstURL(args[0]); u != "" && h.sendClipWidget(ctx, chatID, u, message.MessageID) {
+		if u := downloader.ExtractFirstURL(args[0]); u != "" && h.sendClipWidget(ctx, chatID, widgetPreset(u, mode), message.MessageID) {
 			return
 		}
 	}
@@ -174,17 +174,9 @@ func (h *ClipHandlers) tooManyClips(ctx context.Context, chatID int64, n int) bo
 	return true
 }
 
-// Implicit handles command-less messages detected as implicit clip/subs requests.
-func (h *ClipHandlers) Implicit(ctx context.Context, message *telego.Message) {
-	if message.Chat.Type != "private" {
-		return
-	}
-	reqs := downloader.DetectImplicitClips(message.Text)
-	if reqs == nil {
-		h.DirectLink(ctx, message, downloader.ExtractFirstURL(message.Text))
-		return
-	}
-	if h.tooManyClips(ctx, message.Chat.ID, len(reqs)) {
+// Implicit cuts the clips parsed from a command-less message.
+func (h *ClipHandlers) Implicit(ctx context.Context, message *telego.Message, reqs []downloader.ClipRequest) {
+	if message.Chat.Type != telego.ChatTypePrivate || h.tooManyClips(ctx, message.Chat.ID, len(reqs)) {
 		return
 	}
 	h.submitAll(ctx, message.Chat.ID, reqs, message.MessageID)
@@ -198,7 +190,7 @@ func (h *ClipHandlers) submitAll(ctx context.Context, chatID int64, reqs []downl
 
 func (h *ClipHandlers) submit(ctx context.Context, chatID int64, req downloader.ClipRequest, replyTo int) {
 	card := h.newCard(ctx, chatID, req, replyTo)
-	if err := h.downloads.Submit(ctx, req, card); err != nil {
+	if err := h.downloads.Submit(context.WithoutCancel(ctx), req, card); err != nil {
 		card.Fail("Error: " + err.Error())
 	}
 }
@@ -272,10 +264,11 @@ func (c *clipCard) change(f func(v *cardView)) {
 	if next == c.lastRender {
 		return
 	}
-	c.lastRender = next
 	if err := c.edit(next); err != nil {
 		c.h.Logger.Warn("failed to update status message", slog.Any("error", err))
+		return
 	}
+	c.lastRender = next
 }
 
 const statusTimeout = 30 * time.Second
@@ -293,25 +286,41 @@ func (c *clipCard) edit(content string) error {
 	return c.h.TG.EditMessageText(ctx, c.chatID, c.statusID, content)
 }
 
+// Fail shows message on the card, or sends it as a reply when there is no card to edit.
 func (c *clipCard) Fail(message string) {
-	if c.statusID < 0 {
-		return
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.statusID > 0 {
+		content := html.EscapeString(message)
+		if c.isWidget {
+			content = encodeProgressData("Error", 0, message)
+		}
+		err := c.edit(content)
+		if err == nil {
+			return
+		}
+		c.h.Logger.Warn("failed to show the error on the status message", slog.Any("error", err))
 	}
-	content := html.EscapeString(message)
-	if c.isWidget {
-		content = encodeProgressData("Error", 0, message)
+	c.reply(message)
+}
+
+func (c *clipCard) reply(text string) {
+	ctx, cancel := context.WithTimeout(context.Background(), statusTimeout)
+	defer cancel()
+	if _, err := c.h.TG.SendMessageRaw(ctx, c.chatID, html.EscapeString(text), c.replyTo); err != nil {
+		c.h.Logger.Warn("failed to send reply", slog.Any("error", err))
 	}
-	_ = c.edit(content)
 }
 
 func (c *clipCard) Done(res downloader.Result) {
 	ctx := context.Background()
 	if err := c.send(ctx, res); err != nil {
 		c.h.Logger.Error("failed to send resulting media", slog.Any("error", err))
-		_ = c.h.TG.SendMessage(ctx, c.chatID, "Failed to send file: "+html.EscapeString(err.Error()))
+		c.Fail("Failed to send file: " + err.Error())
+		return
 	}
 	if res.TranslationFailed {
-		_, _ = c.h.TG.SendMessageRaw(ctx, c.chatID, "Couldn't translate the caption, so it stays in the original language. Send the link again to retry.", c.replyTo)
+		c.reply("Couldn't translate the caption, so it stays in the original language. Send the link again to retry.")
 	}
 	req := c.view.req
 	if c.statusID > 0 && (req.Shorts && req.Full() || c.h.boolSetting(ctx, settings.ClipDeleteStatus)) {
@@ -538,11 +547,39 @@ func (h *ClipHandlers) boolSetting(ctx context.Context, key settings.Key) bool {
 	return h.Services.Settings.Bool(ctx, key)
 }
 
-func (h *ClipHandlers) sendClipWidget(ctx context.Context, chatID int64, rawURL string, replyToMsgID int) bool {
+func widgetPreset(rawURL string, mode downloader.Mode) downloader.ClipRequest {
+	req := downloader.ClipRequest{URL: rawURL, GIF: mode == downloader.ModeGIF, AudioOnly: mode == downloader.ModeAudio}
+	if mode == downloader.ModeSubs {
+		req.SubsLang = "en"
+	}
+	return req
+}
+
+func presetScript(req downloader.ClipRequest) string {
+	var js string
+	switch {
+	case req.GIF:
+		js += "document.querySelector('[data-m=g]').click();"
+	case req.AudioOnly:
+		js += "document.querySelector('[data-m=a]').click();"
+	}
+	if req.HQ {
+		js += "document.getElementById('hq').checked=true;"
+	}
+	if downloader.IsValidLangTag(req.SubsLang) {
+		js += "document.getElementById('sb').value='" + req.SubsLang + "';"
+	}
+	if js == "" {
+		return ""
+	}
+	return "<script>" + js + "</script>\n"
+}
+
+func (h *ClipHandlers) sendClipWidget(ctx context.Context, chatID int64, req downloader.ClipRequest, replyToMsgID int) bool {
 	params := &telego.SendWidgetParams{
 		ChatID:       telegoutil.ID(chatID),
-		HTML:         clipWidgetHTML,
-		ChatData:     encodeClipWidgetData(rawURL, false),
+		HTML:         strings.Replace(clipWidgetHTML, "</body>", presetScript(req)+"</body>", 1),
+		ChatData:     encodeClipWidgetData(req.URL, false),
 		AllowQueries: true,
 	}
 	if replyToMsgID > 0 {
@@ -570,12 +607,33 @@ func (h *ClipHandlers) sendClipWidget(ctx context.Context, chatID int64, rawURL 
 			break
 		}
 	}
-	h.clipWidgets[[2]int64{chatID, int64(msg.MessageID)}] = pendingClipWidget{
-		url:          rawURL,
-		replyToMsgID: replyToMsgID,
-	}
+	h.clipWidgets[[2]int64{chatID, int64(msg.MessageID)}] = pendingClipWidget{req: req, replyTo: replyToMsgID}
 	h.clipMu.Unlock()
 	return true
+}
+
+var errWidgetExpired = errors.New("session expired, resend the link")
+
+func (h *ClipHandlers) claimWidget(chatID int64, messageID int, data string) (downloader.ClipRequest, int, error) {
+	key := [2]int64{chatID, int64(messageID)}
+	h.clipMu.Lock()
+	defer h.clipMu.Unlock()
+	pending, ok := h.clipWidgets[key]
+	if !ok {
+		return downloader.ClipRequest{}, 0, errWidgetExpired
+	}
+	req, err := parseClipWidgetData(data)
+	if err != nil {
+		return downloader.ClipRequest{}, 0, err
+	}
+	req.URL = pending.req.URL
+	req.Shorts = downloader.IsDirectDownloadURL(req.URL)
+	req.NoDesc = pending.req.NoDesc
+	if req.Full() && !req.AudioOnly && (!req.Shorts || req.GIF || req.SubsLang != "") {
+		return downloader.ClipRequest{}, 0, errNeedTimes
+	}
+	delete(h.clipWidgets, key)
+	return req, pending.replyTo, nil
 }
 
 // HandleWidgetQuery processes interactive clip builder submissions from private chat widgets.
@@ -600,41 +658,20 @@ func (h *ClipHandlers) HandleWidgetQuery(ctx context.Context, q *telego.WidgetQu
 		return
 	}
 
-	key := [2]int64{q.Chat.ID, int64(q.MessageID)}
-	h.clipMu.Lock()
-	pending, ok := h.clipWidgets[key]
-	h.clipMu.Unlock()
-	if !ok {
-		answer("Session expired, resend link")
-		return
-	}
-
-	req, err := parseClipWidgetData(q.Data)
+	req, replyTo, err := h.claimWidget(q.Chat.ID, q.MessageID, q.Data)
 	if err != nil {
 		answer(err.Error())
 		return
 	}
-
-	req.URL = pending.url
-	req.Shorts = downloader.IsDirectDownloadURL(pending.url)
-	if req.Full() && !req.Shorts && !req.AudioOnly {
-		answer("Enter start and end times")
-		return
-	}
-
-	h.clipMu.Lock()
-	delete(h.clipWidgets, key)
-	h.clipMu.Unlock()
-
 	answer("ok")
 
 	_ = h.TG.EditMessageWidgetData(ctx, &telego.EditMessageWidgetDataParams{
 		ChatID:    telegoutil.ID(q.Chat.ID),
 		MessageID: q.MessageID,
-		ChatData:  encodeClipWidgetData(pending.url, true),
+		ChatData:  encodeClipWidgetData(req.URL, true),
 	})
 
-	h.submit(ctx, q.Chat.ID, req, pending.replyToMsgID)
+	h.submit(ctx, q.Chat.ID, req, replyTo)
 }
 
 var errNeedTimes = errors.New("enter start and end times")
@@ -679,6 +716,10 @@ func parseClipWidgetData(data string) (downloader.ClipRequest, error) {
 	req.Start, req.End = strings.TrimSpace(parts[3]), strings.TrimSpace(parts[4])
 	if !req.Full() && (req.Start == "" || req.End == "") {
 		return downloader.ClipRequest{}, errNeedTimes
+	}
+	// Go's number parser also accepts "NaN", "Inf", "1e9" and "0x1f".
+	if strings.ContainsFunc(req.Start+req.End, func(r rune) bool { return !strings.ContainsRune("0123456789:.", r) }) {
+		return downloader.ClipRequest{}, errors.New("use digits in the times, like 1:05.5")
 	}
 	if _, _, err := req.Bounds(); err != nil {
 		return downloader.ClipRequest{}, err

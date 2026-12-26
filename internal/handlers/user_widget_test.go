@@ -66,7 +66,10 @@ func TestSendReleasesWidgetGuards(t *testing.T) {
 			Services: &service.Services{Settings: settings.New(nil)},
 		},
 	}
-	data := releasesWidgetData{Title: "Tracked Artists", Count: 1, Items: []widgetItem{{Meta: "F", Name: "TWICE"}}}
+	data := func() releasesWidgetData {
+		t.Error("the widget must not be built when it is not sent")
+		return releasesWidgetData{}
+	}
 
 	t.Setenv("WIDGET_RELEASES_ENABLED", "false")
 	private := telego.Chat{ID: 1, Type: telego.ChatTypePrivate}

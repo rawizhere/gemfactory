@@ -3,12 +3,14 @@ package telegram
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 
 	"log/slog"
@@ -32,13 +34,28 @@ type Client struct {
 	logger *slog.Logger
 }
 
-// slogLogger routes telego internal logs into slog.
-type slogLogger struct{ l *slog.Logger }
+// slogLogger routes telego internal logs into slog with the bot token redacted.
+type slogLogger struct {
+	l        *slog.Logger
+	redactor *strings.Replacer
+}
 
-func (z slogLogger) Debugf(format string, args ...any) { z.l.Debug(fmt.Sprintf(format, args...)) }
-func (z slogLogger) Errorf(format string, args ...any) { z.l.Error(fmt.Sprintf(format, args...)) }
+func (z slogLogger) redact(msg string) string {
+	if z.redactor == nil {
+		return msg
+	}
+	return z.redactor.Replace(msg)
+}
 
-// retryCaller retries an API call once on transient failures (dead keep-alive conns, 5xx); a file upload streams its body once, so it is not retried.
+func (z slogLogger) Debugf(format string, args ...any) {
+	z.l.Debug(z.redact(fmt.Sprintf(format, args...)))
+}
+
+func (z slogLogger) Errorf(format string, args ...any) {
+	z.l.Error(z.redact(fmt.Sprintf(format, args...)))
+}
+
+// retryCaller retries an API call once on transient failures or 429 RetryAfter; streaming uploads are not retried.
 type retryCaller struct {
 	next telegoapi.Caller
 	log  *slog.Logger
@@ -46,18 +63,45 @@ type retryCaller struct {
 
 func (c retryCaller) Call(ctx context.Context, url string, data *telegoapi.RequestData) (*telegoapi.Response, error) {
 	res, err := c.next.Call(ctx, url, data)
-	if err == nil || ctx.Err() != nil || data.BodyStream != nil {
+	if ctx.Err() != nil || data.BodyStream != nil {
 		return res, err
+	}
+	if err == nil && res != nil && res.Error != nil && res.ErrorCode == http.StatusTooManyRequests {
+		delay := parseRetryAfter(res)
+		if delay <= 0 || delay > 10*time.Second {
+			return res, err
+		}
+		c.log.Warn("telegram rate limited, waiting before retry", slog.Duration("delay", delay))
+		select {
+		case <-ctx.Done():
+			return res, ctx.Err()
+		case <-time.After(delay):
+		}
+		return c.next.Call(ctx, url, data)
+	}
+	if err == nil {
+		return res, nil
 	}
 	c.log.Warn("telegram api call failed, retrying once", slog.Any("error", err))
 	return c.next.Call(ctx, url, data)
 }
 
+func parseRetryAfter(res *telegoapi.Response) time.Duration {
+	if res == nil || res.Error == nil || res.Parameters == nil || res.Parameters.RetryAfter <= 0 {
+		return 0
+	}
+	return time.Duration(res.Parameters.RetryAfter) * time.Second
+}
+
 // NewClient creates the bot client; opts override the defaults, e.g. the API server in tests.
 func NewClient(botToken string, logger *slog.Logger, opts ...telego.BotOption) (*Client, error) {
+	var redactor *strings.Replacer
+	if botToken != "" {
+		redactor = strings.NewReplacer(botToken, "[REDACTED_TOKEN]")
+	}
 	bot, err := telego.NewBot(botToken, append([]telego.BotOption{
 		telego.WithAPICaller(retryCaller{next: telegoapi.DefaultFastHTTPCaller, log: logger}),
-		telego.WithLogger(slogLogger{l: logger}),
+		telego.WithLogger(slogLogger{l: logger, redactor: redactor}),
 	}, opts...)...)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create bot API: %w", err)
@@ -152,11 +196,14 @@ func (c *Client) SendMessageRaw(ctx context.Context, chatID int64, text string, 
 	params := telegoutil.Message(telegoutil.ID(chatID), text).WithParseMode(telego.ModeHTML)
 	params.LinkPreviewOptions = &telego.LinkPreviewOptions{IsDisabled: true}
 	if len(replyToMsgID) > 0 && replyToMsgID[0] > 0 {
-		params.ReplyParameters = &telego.ReplyParameters{
-			MessageID: replyToMsgID[0],
-		}
+		params.ReplyParameters = replyTo(replyToMsgID[0])
 	}
 	return c.bot.SendMessage(ctx, params)
+}
+
+func (c *Client) AnswerCallbackQuery(ctx context.Context, queryID string, text string) error {
+	params := &telego.AnswerCallbackQueryParams{CallbackQueryID: queryID, Text: text}
+	return c.bot.AnswerCallbackQuery(ctx, params)
 }
 
 // SendTyping shows the "typing…" status; failures are only logged.
@@ -190,28 +237,45 @@ func (c *Client) EditMessageText(ctx context.Context, chatID int64, messageID in
 }
 
 // probeDims returns width, height and rounded duration (seconds) of a video, or zeros when probing fails.
-func probeDims(path string) (w, h, dur int) {
-	info, err := media.Probe(path)
+func probeDims(ctx context.Context, path string) (w, h, dur int) {
+	info, err := media.ProbeContext(ctx, path)
 	if err != nil {
 		return 0, 0, 0
 	}
 	return info.Width, info.Height, int(info.FormatDuration + 0.5)
 }
 
-func generateVideoThumbnail(filePath string) string {
-	thumbPath := strings.TrimSuffix(filePath, filepath.Ext(filePath)) + "_thumb.jpg"
+func generateVideoThumbnail(ctx context.Context, filePath string) string {
+	tmp, err := os.CreateTemp(filepath.Dir(filePath), "thumb-*.jpg")
+	if err != nil {
+		return ""
+	}
+	thumbPath := tmp.Name()
+	_ = tmp.Close()
+
+	bin := os.Getenv("FFMPEG_BINARY")
+	if bin == "" {
+		bin = "ffmpeg"
+	}
 	// Try 0.5s in first, then the very first frame for clips shorter than that.
 	for _, offset := range []string{"00:00:00.500", "00:00:00.000"} {
-		err := exec.Command("ffmpeg", "-y", "-nostdin", "-ss", offset, "-i", filePath,
-			"-vframes", "1", "-q:v", "2", "-vf", "scale=320:-2", thumbPath).Run()
+		tctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		cmd := exec.CommandContext(tctx, bin, "-y", "-nostdin", "-hide_banner", "-ss", offset, "-i", filePath,
+			"-vframes", "1", "-q:v", "2", "-vf", "scale=320:-2", thumbPath)
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+		err := cmd.Run()
+		cancel()
 		if err != nil {
 			continue
 		}
 		if info, err := os.Stat(thumbPath); err == nil && info.Size() > 0 {
 			return thumbPath
 		}
+		_ = os.Remove(thumbPath)
 		return ""
 	}
+	_ = os.Remove(thumbPath)
 	return ""
 }
 
@@ -297,8 +361,48 @@ func openUpload(filePath string, onProgress UploadProgressCallback) (*os.File, t
 	return f, f, nil
 }
 
+// asyncProgress wraps a callback so slow Telegram edits never block the multipart file reader.
+func asyncProgress(cb UploadProgressCallback) (UploadProgressCallback, func()) {
+	if cb == nil {
+		return nil, func() {}
+	}
+	type update struct {
+		pct            int
+		speed, sizeStr string
+	}
+	ch := make(chan update, 1)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for u := range ch {
+			cb(u.pct, u.speed, u.sizeStr)
+		}
+	}()
+	wrapped := func(pct int, speed, sizeStr string) {
+		u := update{pct: pct, speed: speed, sizeStr: sizeStr}
+		select {
+		case ch <- u:
+		default:
+			select {
+			case <-ch:
+			default:
+			}
+			select {
+			case ch <- u:
+			default:
+			}
+		}
+	}
+	return wrapped, func() {
+		close(ch)
+		<-done
+	}
+}
+
 func (c *Client) SendVideoFile(ctx context.Context, chatID int64, filePath, caption string, onProgress UploadProgressCallback, replyToMsgID int) error {
-	f, fileReader, err := openUpload(filePath, onProgress)
+	cb, stopProgress := asyncProgress(onProgress)
+	defer stopProgress()
+	f, fileReader, err := openUpload(filePath, cb)
 	if err != nil {
 		return fmt.Errorf("open video file: %w", err)
 	}
@@ -310,14 +414,14 @@ func (c *Client) SendVideoFile(ctx context.Context, chatID int64, filePath, capt
 	}
 	video = video.WithSupportsStreaming()
 	video.ReplyParameters = replyTo(replyToMsgID)
-	if w, h, dur := probeDims(filePath); w > 0 && h > 0 {
+	if w, h, dur := probeDims(ctx, filePath); w > 0 && h > 0 {
 		video = video.WithWidth(w).WithHeight(h)
 		if dur > 0 {
 			video = video.WithDuration(dur)
 		}
 	}
 
-	if thumbPath := generateVideoThumbnail(filePath); thumbPath != "" {
+	if thumbPath := generateVideoThumbnail(ctx, filePath); thumbPath != "" {
 		defer func() { _ = os.Remove(thumbPath) }()
 		if thumbFile, err := os.Open(thumbPath); err == nil {
 			defer func() { _ = thumbFile.Close() }()
@@ -400,7 +504,7 @@ func (c *Client) sendAlbumChunk(ctx context.Context, chatID int64, chunk []Album
 		}
 		if it.Video {
 			v := telegoutil.MediaVideo(telegoutil.File(f)).WithSupportsStreaming()
-			if w, h, dur := probeDims(it.Path); w > 0 && h > 0 {
+			if w, h, dur := probeDims(ctx, it.Path); w > 0 && h > 0 {
 				v = v.WithWidth(w).WithHeight(h).WithDuration(dur)
 			}
 			if itemCaption != "" {
@@ -443,7 +547,9 @@ func (c *Client) sendPhotoFile(ctx context.Context, chatID int64, filePath, capt
 }
 
 func (c *Client) SendAudioFile(ctx context.Context, chatID int64, filePath, caption string, onProgress UploadProgressCallback, replyToMsgID int) error {
-	f, fileReader, err := openUpload(filePath, onProgress)
+	cb, stopProgress := asyncProgress(onProgress)
+	defer stopProgress()
+	f, fileReader, err := openUpload(filePath, cb)
 	if err != nil {
 		return fmt.Errorf("open audio file: %w", err)
 	}
@@ -482,9 +588,8 @@ func (c *Client) AnswerWidgetQuery(ctx context.Context, params *telego.AnswerWid
 
 var htmlTagRe = regexp.MustCompile(`</?([a-zA-Z][a-zA-Z0-9]*)[^>]*/?>`)
 
-// splitMessage splits text into chunks under the length limit at line boundaries,
-// keeping every chunk valid HTML: tags left open at a chunk end are closed there
-// and reopened at the start of the next chunk.
+// splitMessage splits text into chunks under the length limit (including long single lines),
+// keeping every chunk valid HTML with full opening tags preserved across chunk boundaries.
 func splitMessage(text string, limit int) []string {
 	if len(text) <= limit {
 		return []string{text}
@@ -493,10 +598,38 @@ func splitMessage(text string, limit int) []string {
 	var chunks []string
 	var current strings.Builder
 
-	for _, line := range strings.Split(text, "\n") {
-		if current.Len()+len(line)+1 > limit && current.Len() > 0 {
+	flush := func() {
+		if current.Len() > 0 {
 			chunks = append(chunks, current.String())
 			current.Reset()
+		}
+	}
+
+	for _, line := range strings.Split(text, "\n") {
+		if len(line) > limit {
+			flush()
+			for len(line) > limit {
+				cut := strings.LastIndexAny(line[:limit], " ,;")
+				if cut <= 0 {
+					cut = limit
+					// Avoid splitting inside a UTF-8 rune.
+					for cut > 0 && line[cut]&0xC0 == 0x80 {
+						cut--
+					}
+					if cut == 0 {
+						cut = limit
+					}
+				}
+				chunks = append(chunks, line[:cut])
+				line = strings.TrimLeft(line[cut:], " ")
+			}
+			if line != "" {
+				current.WriteString(line)
+			}
+			continue
+		}
+		if current.Len()+len(line)+1 > limit && current.Len() > 0 {
+			flush()
 		}
 
 		if current.Len() > 0 {
@@ -504,43 +637,44 @@ func splitMessage(text string, limit int) []string {
 		}
 		current.WriteString(line)
 	}
-
-	if current.Len() > 0 {
-		chunks = append(chunks, current.String())
-	}
+	flush()
 
 	return rebalanceHTMLTags(chunks)
 }
 
 // rebalanceHTMLTags closes tags still open at the end of each chunk and reopens
-// them at the start of the following chunk.
+// them with their original opening tag (preserving attributes) at the start of the next chunk.
 func rebalanceHTMLTags(chunks []string) []string {
+	type openTag struct {
+		name string
+		raw  string
+	}
 	out := make([]string, len(chunks))
-	var open []string
+	var open []openTag
 
 	for i, chunk := range chunks {
 		var prefix strings.Builder
 		for _, tag := range open {
-			prefix.WriteString("<" + tag + ">")
+			prefix.WriteString(tag.raw)
 		}
 
 		for _, m := range htmlTagRe.FindAllStringSubmatch(chunk, -1) {
 			name := strings.ToLower(m[1])
 			if strings.HasPrefix(m[0], "</") {
 				for j := len(open) - 1; j >= 0; j-- {
-					if open[j] == name {
+					if open[j].name == name {
 						open = slices.Delete(open, j, j+1)
 						break
 					}
 				}
 			} else if !strings.HasSuffix(m[0], "/>") {
-				open = append(open, name)
+				open = append(open, openTag{name: name, raw: m[0]})
 			}
 		}
 
 		var suffix strings.Builder
 		for j := len(open) - 1; j >= 0; j-- {
-			suffix.WriteString("</" + open[j] + ">")
+			suffix.WriteString("</" + open[j].name + ">")
 		}
 
 		out[i] = prefix.String() + chunk + suffix.String()
