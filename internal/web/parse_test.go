@@ -33,11 +33,16 @@ func TestRunParser(t *testing.T) {
 	srv := NewServer("0", logger, Deps{ReleaseSvc: svc.Release}).server.Handler
 	post := func(body string) int {
 		rec := httptest.NewRecorder()
-		srv.ServeHTTP(rec, httptest.NewRequest("POST", "/api/parse", strings.NewReader(body)))
+		req := httptest.NewRequest("POST", "/api/parse", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		srv.ServeHTTP(rec, req)
 		return rec.Code
 	}
 
 	require.Equal(t, 400, post(`{"month":"foo","year":2026}`))
+	require.Equal(t, 400, post(`{"month":"march","year":1999}`), "year below minimum")
+	require.Equal(t, 400, post(`{"month":"march","year":2999}`), "year above maximum")
+	require.Equal(t, 400, post(`{"month":"march","year":-1}`), "negative year")
 	require.Equal(t, 400, post(`{"month":"`+strings.Repeat("a", maxBodyBytes)+`"}`), "body over the limit")
 
 	first := make(chan int)

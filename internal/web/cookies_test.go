@@ -5,11 +5,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http/httptest"
 	"testing"
 	"time"
-
-	"log/slog"
 
 	"github.com/stretchr/testify/require"
 
@@ -64,6 +63,7 @@ func TestUpsertCookieValidation(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			payload, _ := json.Marshal(c.body)
 			req := httptest.NewRequest("PUT", "/", bytes.NewReader(payload))
+			req.Header.Set("Content-Type", "application/json")
 			req.SetPathValue("domain", c.domain)
 			rec := httptest.NewRecorder()
 
@@ -74,40 +74,53 @@ func TestUpsertCookieValidation(t *testing.T) {
 	}
 }
 
-func TestUpsertCookieAutoDetect(t *testing.T) {
+func TestUpsertCookieSiteBundlesAndPublicSuffix(t *testing.T) {
 	stub := &stubCookies{domains: map[string]string{}}
 	s := newTestServer(t)
 	s.Cookies = stub
 
 	content := "# Netscape HTTP Cookie File\n" +
 		".youtube.com\tTRUE\t/\tTRUE\t0\tA\t1\n" +
-		".google.com\tTRUE\t/\tTRUE\t0\tB\t2\n" +
-		"www.youtube.com\tFALSE\t/\tTRUE\t0\tC\t3\n"
+		"#HttpOnly_.google.com\tTRUE\t/\tTRUE\t0\tSID\tsecret\n" +
+		"www.youtube.com\tFALSE\t/\tTRUE\t0\tC\t3\n" +
+		".twitter.com\tTRUE\t/\tTRUE\t0\tTW\t4\n" +
+		".x.com\tTRUE\t/\tTRUE\t0\tX\t5\n" +
+		".tiktok.com\tTRUE\t/\tTRUE\t0\tTT\t6\n" +
+		"sub.naver.co.kr\tTRUE\t/\tTRUE\t0\tNV\t7\n"
 
 	payload, _ := json.Marshal(map[string]string{"content": content})
 	req := httptest.NewRequest("PUT", "/", bytes.NewReader(payload))
+	req.Header.Set("Content-Type", "application/json")
 	req.SetPathValue("domain", "_")
 	rec := httptest.NewRecorder()
 
 	s.upsertCookie(rec, req)
 
 	require.Equal(t, 200, rec.Code, "body: %s", rec.Body.String())
-	require.Contains(t, stub.domains, "youtube.com", "have %v", keys(stub.domains))
-	require.Contains(t, stub.domains, "google.com", "have %v", keys(stub.domains))
-	require.Len(t, stub.domains, 2, "expected dedup to 2 domains, got %v", keys(stub.domains))
-}
+	require.Len(t, stub.domains, 4)
+	require.Contains(t, stub.domains, "youtube.com")
+	require.Contains(t, stub.domains, "x.com")
+	require.Contains(t, stub.domains, "tiktok.com")
+	require.Contains(t, stub.domains, "naver.co.kr")
 
-func keys(m map[string]string) []string {
-	out := make([]string, 0, len(m))
-	for k := range m {
-		out = append(out, k)
-	}
-	return out
+	yt := stub.domains["youtube.com"]
+	require.Contains(t, yt, "#HttpOnly_.google.com\tTRUE\t/\tTRUE\t0\tSID\tsecret")
+	require.Contains(t, yt, ".youtube.com\tTRUE")
+	require.NotContains(t, yt, "tiktok.com")
+	require.NotContains(t, yt, "twitter.com")
+
+	x := stub.domains["x.com"]
+	require.Contains(t, x, ".twitter.com\tTRUE")
+	require.Contains(t, x, ".x.com\tTRUE")
+	require.NotContains(t, x, "youtube.com")
 }
 
 func TestCookieHealth(t *testing.T) {
 	now := time.Unix(1_800_000_000, 0)
 	line := func(exp int64) string { return fmt.Sprintf(".youtube.com\tTRUE\t/\tTRUE\t%d\tSID\tx\n", exp) }
+	httpOnlyLine := func(exp int64) string {
+		return fmt.Sprintf("#HttpOnly_.youtube.com\tTRUE\t/\tTRUE\t%d\tHSID\ty\n", exp)
+	}
 	day := int64(24 * 3600)
 
 	_, health, _ := cookieHealth(line(now.Unix()-day), now)
@@ -117,10 +130,10 @@ func TestCookieHealth(t *testing.T) {
 	require.Equal(t, "expiring_soon", health)
 	require.Equal(t, 3, days)
 
-	count, health, days := cookieHealth(line(now.Unix()+30*day+60), now)
-	require.Equal(t, 1, count)
+	count, health, days := cookieHealth(line(now.Unix()+30*day+60)+httpOnlyLine(now.Unix()+45*day+60), now)
+	require.Equal(t, 2, count)
 	require.Equal(t, "valid", health)
-	require.Equal(t, 30, days)
+	require.Equal(t, 45, days)
 
 	_, health, _ = cookieHealth(line(0), now)
 	require.Equal(t, "session", health)

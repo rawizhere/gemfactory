@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"log/slog"
+	"maps"
 
 	"github.com/stretchr/testify/require"
 
@@ -27,8 +28,8 @@ func (s *stubConfigs) GetAll(_ context.Context) ([]model.Config, error) {
 	return out, nil
 }
 
-func (s *stubConfigs) Set(_ context.Context, key, value string) error {
-	s.values[key] = value
+func (s *stubConfigs) SetMany(_ context.Context, values map[string]string) error {
+	maps.Copy(s.values, values)
 	return nil
 }
 
@@ -39,7 +40,9 @@ func newConfigServer(values map[string]string) (*Server, *stubConfigs) {
 
 func postSettings(s *Server, body string) int {
 	rec := httptest.NewRecorder()
-	s.updateSettings(rec, httptest.NewRequest("POST", "/api/settings", strings.NewReader(body)))
+	req := httptest.NewRequest("POST", "/api/settings", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	s.updateSettings(rec, req)
 	return rec.Code
 }
 

@@ -16,6 +16,9 @@ type mockReleaseRepo struct {
 	deleted       []int
 	errByDateRage error
 	errUpdate     error
+	errDelete     error
+	errCreate     func(*model.Release) error
+	skipCreate    bool
 	rangeStart    time.Time
 }
 
@@ -29,7 +32,13 @@ func (m *mockReleaseRepo) GetByArtistID(ctx context.Context, artistID int) ([]mo
 }
 
 func (m *mockReleaseRepo) Create(ctx context.Context, release *model.Release) error {
-	m.created = append(m.created, release)
+	if m.errCreate != nil {
+		return m.errCreate(release)
+	}
+	if !m.skipCreate {
+		m.created = append(m.created, release)
+		release.ReleaseID = 1000 + len(m.created)
+	}
 	return nil
 }
 
@@ -39,6 +48,9 @@ func (m *mockReleaseRepo) Update(ctx context.Context, release *model.Release) er
 }
 
 func (m *mockReleaseRepo) Delete(ctx context.Context, id int) error {
+	if m.errDelete != nil {
+		return m.errDelete
+	}
 	m.deleted = append(m.deleted, id)
 	return nil
 }

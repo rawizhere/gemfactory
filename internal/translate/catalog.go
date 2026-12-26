@@ -2,6 +2,8 @@ package translate
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net"
@@ -52,40 +54,94 @@ type statusEntry struct {
 	checkedAt time.Time
 }
 
+type catalogKeyState struct {
+	models    []CatalogModel
+	fetchedAt time.Time
+	statuses  map[string]statusEntry
+	inFlight  chan struct{}
+}
+
 var (
-	catalogMu        sync.Mutex
-	catalogModels    []CatalogModel
-	catalogFetchedAt time.Time
-	statusCache      = map[string]statusEntry{}
+	catalogMu     sync.Mutex
+	catalogByKey  = map[string]*catalogKeyState{}
+	modelCheckSem = make(chan struct{}, 8)
 )
+
+func keyFingerprint(key string) string {
+	sum := sha256.Sum256([]byte(key))
+	return hex.EncodeToString(sum[:8])
+}
+
+func keyStateLocked(fp string) *catalogKeyState {
+	st := catalogByKey[fp]
+	if st == nil {
+		st = &catalogKeyState{statuses: map[string]statusEntry{}}
+		catalogByKey[fp] = st
+	}
+	return st
+}
 
 // Models returns the cached (or, with refresh, freshly listed) Gemini models with their last known statuses.
 func Models(ctx context.Context, key string, refresh bool) ([]CatalogModel, error) {
-	catalogMu.Lock()
-	cached, fresh := catalogModels, time.Since(catalogFetchedAt) < catalogTTL
-	catalogMu.Unlock()
+	fp := keyFingerprint(key)
+	now := time.Now()
 
-	models := cached
-	if refresh || !fresh {
-		var err error
-		if models, err = listModels(ctx, key); err != nil {
+	for {
+		catalogMu.Lock()
+		st := keyStateLocked(fp)
+		if !refresh && len(st.models) > 0 && now.Sub(st.fetchedAt) < catalogTTL {
+			out := snapshotModelsLocked(st, now)
+			catalogMu.Unlock()
+			return out, nil
+		}
+		if st.inFlight != nil {
+			waitCh := st.inFlight
+			catalogMu.Unlock()
+			select {
+			case <-waitCh:
+				refresh = false
+				continue
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+		done := make(chan struct{})
+		st.inFlight = done
+		catalogMu.Unlock()
+
+		models, err := listModels(ctx, key)
+
+		catalogMu.Lock()
+		if err == nil {
+			st.models = models
+			st.fetchedAt = time.Now()
+		}
+		st.inFlight = nil
+		close(done)
+		if err != nil {
+			catalogMu.Unlock()
 			return nil, err
 		}
-		catalogMu.Lock()
-		catalogModels, catalogFetchedAt = models, time.Now()
+		out := snapshotModelsLocked(st, time.Now())
 		catalogMu.Unlock()
+		return out, nil
 	}
+}
 
-	out := slices.Clone(models)
-	catalogMu.Lock()
-	defer catalogMu.Unlock()
+func snapshotModelsLocked(st *catalogKeyState, now time.Time) []CatalogModel {
+	for id, e := range st.statuses {
+		if now.Sub(e.checkedAt) >= catalogTTL {
+			delete(st.statuses, id)
+		}
+	}
+	out := slices.Clone(st.models)
 	for i := range out {
 		out[i].Status = StatusUnknown
-		if e, ok := statusCache[out[i].ID]; ok && time.Since(e.checkedAt) < catalogTTL {
+		if e, ok := st.statuses[out[i].ID]; ok {
 			out[i].Status = e.status
 		}
 	}
-	return out, nil
+	return out
 }
 
 func listModels(ctx context.Context, key string) ([]CatalogModel, error) {
@@ -110,19 +166,25 @@ func listModels(ctx context.Context, key string) ([]CatalogModel, error) {
 	return out, nil
 }
 
-// CheckModels pings each model (4 at a time) and caches the resulting statuses.
+// CheckModels pings each model under a shared global budget and caches results per API key.
 func CheckModels(ctx context.Context, key string, ids []string) []ModelStatus {
+	fp := keyFingerprint(key)
 	results := make([]ModelStatus, len(ids))
-	sem := make(chan struct{}, 4)
 	var wg sync.WaitGroup
 	for i, id := range ids {
 		wg.Go(func() {
-			sem <- struct{}{}
-			defer func() { <-sem }()
+			select {
+			case modelCheckSem <- struct{}{}:
+			case <-ctx.Done():
+				results[i] = ModelStatus{ID: id, Status: StatusError}
+				return
+			}
+			defer func() { <-modelCheckSem }()
 			status := pingModel(ctx, key, id)
 			results[i] = ModelStatus{ID: id, Status: status}
 			catalogMu.Lock()
-			statusCache[id] = statusEntry{status: status, checkedAt: time.Now()}
+			st := keyStateLocked(fp)
+			st.statuses[id] = statusEntry{status: status, checkedAt: time.Now()}
 			catalogMu.Unlock()
 		})
 	}

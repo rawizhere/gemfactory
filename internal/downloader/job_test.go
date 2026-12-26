@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -222,10 +223,10 @@ func (m *memRepo) GetAll(context.Context) ([]model.Config, error) {
 	return out, nil
 }
 
-func (m *memRepo) Set(_ context.Context, key, value string) error {
+func (m *memRepo) SetMany(_ context.Context, values map[string]string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.vals[key] = value
+	maps.Copy(m.vals, values)
 	return nil
 }
 
@@ -233,11 +234,14 @@ func TestWaitingJobStartsWhenConcurrencyGrows(t *testing.T) {
 	ctx := context.Background()
 	cfg := settings.New(&memRepo{vals: map[string]string{"DOWNLOAD_CONCURRENCY": "1"}})
 	s := NewService(nil, cfg, t.TempDir(), newTestService(t).logger)
-	s.acquireSlot(ctx)
+	if err := s.acquireSlot(ctx); err != nil {
+		t.Fatalf("failed to acquire initial slot: %v", err)
+	}
 	got := make(chan struct{})
 	go func() {
-		s.acquireSlot(ctx)
-		close(got)
+		if err := s.acquireSlot(ctx); err == nil {
+			close(got)
+		}
 	}()
 	select {
 	case <-got:

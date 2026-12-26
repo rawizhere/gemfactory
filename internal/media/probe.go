@@ -2,11 +2,17 @@
 package media
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
+	"math"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
+	"time"
 )
 
 // Info is what one ffprobe run reports about a file. Codec names are lower-case;
@@ -38,7 +44,26 @@ type probeOutput struct {
 
 // Probe runs ffprobe once and returns the first video and audio stream details.
 func Probe(path string) (*Info, error) {
-	out, err := exec.Command("ffprobe", "-v", "error", "-of", "json", "-show_streams", "-show_format", path).Output()
+	return ProbeContext(context.Background(), path)
+}
+
+func ProbeContext(ctx context.Context, path string) (*Info, error) {
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	bin := "ffprobe"
+	if ff := os.Getenv("FFMPEG_BINARY"); ff != "" {
+		bin = filepath.Join(filepath.Dir(ff), strings.Replace(filepath.Base(ff), "ffmpeg", "ffprobe", 1))
+		if bin == ff {
+			bin = filepath.Join(filepath.Dir(ff), "ffprobe")
+		}
+	}
+	cmd := exec.CommandContext(ctx, bin, "-v", "error", "-of", "json", "-show_streams", "-show_format", path)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+	out, err := cmd.Output()
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
 	if err != nil {
 		return nil, fmt.Errorf("ffprobe %s: %w", path, err)
 	}
@@ -87,7 +112,7 @@ func parseProbe(data []byte) (*Info, error) {
 // seconds parses an ffprobe duration ("12.345000", "N/A", ""); unknown or non-positive values are 0.
 func seconds(s string) float64 {
 	d, err := strconv.ParseFloat(s, 64)
-	if err != nil || d <= 0 {
+	if err != nil || d <= 0 || math.IsNaN(d) || math.IsInf(d, 0) {
 		return 0
 	}
 	return d

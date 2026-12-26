@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"gemfactory/internal/model"
 	"html"
+	"maps"
 	"slices"
 	"strings"
 )
@@ -79,8 +80,8 @@ func (s *ArtistService) Import(ctx context.Context, byGender map[model.Gender][]
 	skipped = []string{}
 	seen := make(map[string]bool)
 	var models []model.Artist
-	for gender, names := range byGender {
-		for _, name := range uniqueNames(names) {
+	for _, gender := range slices.Sorted(maps.Keys(byGender)) {
+		for _, name := range uniqueNames(byGender[gender]) {
 			key := strings.ToLower(name)
 			if seen[key] {
 				continue
@@ -122,15 +123,8 @@ func (s *ArtistService) Update(ctx context.Context, id int, patch ArtistPatch) (
 				return nil, fmt.Errorf("artist %s %w", other.Name, ErrArtistExists)
 			}
 		}
-		artist.Name = *patch.Name
 	}
-	if patch.IsActive != nil {
-		artist.IsActive = *patch.IsActive
-	}
-	if patch.Gender != nil {
-		artist.Gender = *patch.Gender
-	}
-	return artist, s.repo.Update(ctx, artist)
+	return s.repo.Patch(ctx, id, patch.Name, patch.IsActive, patch.Gender)
 }
 
 // Deactivate turns off every spelling of the given names.
@@ -198,21 +192,11 @@ func (l ArtistList) HTML() string {
 		names(l.Female), names(l.Male), len(l.Female)+len(l.Male), len(l.Female), len(l.Male))
 }
 
+// GetCounts counts the tracked artists the way ArtistList splits them.
 func (s *ArtistService) GetCounts(ctx context.Context) (femaleCount, maleCount, totalCount int, err error) {
-	artists, err := s.repo.GetActive(ctx)
+	l, err := s.Active(ctx)
 	if err != nil {
-		return 0, 0, 0, fmt.Errorf("failed to get active artists: %w", err)
+		return 0, 0, 0, err
 	}
-
-	for _, artist := range artists {
-		switch artist.Gender {
-		case model.GenderFemale:
-			femaleCount++
-		case model.GenderMale:
-			maleCount++
-		}
-	}
-
-	totalCount = femaleCount + maleCount
-	return femaleCount, maleCount, totalCount, nil
+	return len(l.Female), len(l.Male), len(l.Female) + len(l.Male), nil
 }

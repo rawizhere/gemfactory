@@ -9,10 +9,14 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
 )
+
+var cdnLabel = regexp.MustCompile("^sn-[a-zA-Z0-9-]+$")
+var serverNumber = regexp.MustCompile("^[0-9]+$")
 
 const cdnProbeTimeout = 4 * time.Second
 
@@ -50,7 +54,7 @@ func parseGooglevideoHost(host string) (prefix, cdn, suffix string, ok bool) {
 	}
 	prefix = base[:idx+3]
 	cdn = base[idx+3:]
-	if !strings.HasPrefix(cdn, "sn-") {
+	if !cdnLabel.MatchString(cdn) {
 		return "", "", "", false
 	}
 	return prefix, cdn, domain, true
@@ -58,7 +62,7 @@ func parseGooglevideoHost(host string) (prefix, cdn, suffix string, ok bool) {
 
 // fallbackHost is the host of u's file on another CDN; its server number is in "fvip" and differs from the primary's.
 func fallbackHost(u *url.URL, prefix, cdn, suffix string) string {
-	if fvip := u.Query().Get("fvip"); fvip != "" {
+	if fvip := u.Query().Get("fvip"); serverNumber.MatchString(fvip) {
 		prefix = strings.TrimRight(prefix, "0123456789-") + fvip + "---"
 	}
 	return prefix + cdn + suffix
@@ -99,7 +103,7 @@ func extractFallbackCDNs(rawJSON []byte) []cdnCandidate {
 		}
 		for part := range strings.SplitSeq(u.Query().Get("mn"), ",") {
 			cdn := strings.TrimSpace(part)
-			if cdn == primary || !strings.HasPrefix(cdn, "sn-") {
+			if cdn == primary || !cdnLabel.MatchString(cdn) {
 				continue
 			}
 			if _, exists := seen[cdn]; exists {
@@ -158,8 +162,11 @@ func probeCDNHost(ctx context.Context, probeURL string) bool {
 }
 
 func (y *ytdlp) videoInfo(ctx context.Context, o dlOpts) (data []byte, cached bool, err error) {
+	if len(o.info) > 0 {
+		return o.info, true, nil
+	}
 	if o.infoPath != "" {
-		if data, err := os.ReadFile(o.infoPath); err == nil {
+		if data, err := os.ReadFile(o.infoPath); err == nil && json.Valid(data) {
 			return data, true, nil
 		}
 	}
@@ -212,6 +219,9 @@ func (y *ytdlp) tryFallbackCDNs(ctx context.Context, o dlOpts, rawJSON []byte, c
 		if dlErr := y.downloadWithInfoJSON(ctx, o, rewritten); dlErr == nil {
 			return nil
 		} else {
+			if permanent(dlErr) {
+				return dlErr
+			}
 			lastErr = dlErr
 		}
 	}
@@ -232,6 +242,8 @@ func (y *ytdlp) downloadFallbackFirst(ctx context.Context, o dlOpts) error {
 	if len(candidates) > 0 {
 		if fbErr := y.tryFallbackCDNs(ctx, o, rawJSON, candidates); fbErr == nil {
 			return nil
+		} else if permanent(fbErr) {
+			return fbErr
 		} else {
 			y.logger.Warn("alternative CDNs failed, trying primary CDN last",
 				slog.String("url", o.req.URL),
@@ -239,9 +251,9 @@ func (y *ytdlp) downloadFallbackFirst(ctx context.Context, o dlOpts) error {
 		}
 	}
 	err = y.downloadWithInfoJSON(ctx, o, rawJSON)
-	if err != nil && cached && ctx.Err() == nil && !errors.Is(err, errIncompleteStream) {
+	if err != nil && cached && ctx.Err() == nil && !errors.Is(err, errIncompleteStream) && !permanent(err) {
 		y.logger.Warn("download from the saved info json failed, asking YouTube again", slog.String("url", o.req.URL), slog.Any("error", err))
-		o.infoPath = ""
+		o.infoPath, o.info = "", nil
 		return y.downloadFallbackFirst(ctx, o)
 	}
 	return err
@@ -262,8 +274,8 @@ func (y *ytdlp) downloadWithFallbackCDN(ctx context.Context, o dlOpts, origErr e
 	if candidates := extractFallbackCDNs(rawJSON); len(candidates) > 0 {
 		err = y.tryFallbackCDNs(ctx, o, rawJSON, candidates)
 	}
-	if err != nil && cached && ctx.Err() == nil && !errors.Is(err, errIncompleteStream) {
-		o.infoPath = "" // the saved URLs may have expired, so ask YouTube for new ones
+	if err != nil && cached && ctx.Err() == nil && !errors.Is(err, errIncompleteStream) && !permanent(err) {
+		o.infoPath, o.info = "", nil // the saved URLs may have expired, so ask YouTube for new ones
 		return y.downloadWithFallbackCDN(ctx, o, origErr)
 	}
 	return err

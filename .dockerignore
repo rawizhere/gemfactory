@@ -1,0 +1,13 @@
+.git
+.github
+.gitignore
+.golangci.yml
+README.md
+t3.json
+env.example
+deployments/docker-compose*.yml
+**/*_test.go
+data
+*.out
+*.log
+.env*

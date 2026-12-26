@@ -6,6 +6,8 @@ import (
 	"sync"
 	"time"
 
+	"gemfactory/internal/telegram"
+
 	"github.com/mymmrac/telego"
 	th "github.com/mymmrac/telego/telegohandler"
 )
@@ -63,14 +65,18 @@ func (l *Limiter) Check(userID int64, limit int, window time.Duration) (allowed,
 	return true, false
 }
 
-// RateLimit drops message updates from users exceeding the request quota.
+// RateLimit drops commands and private messages from users exceeding the request quota.
 func RateLimit(l *Limiter, limit int, window time.Duration) th.Handler {
 	return func(ctx *th.Context, update telego.Update) error {
-		if update.Message != nil && update.Message.From != nil {
-			if allowed, _ := l.Check(update.Message.From.ID, limit, window); !allowed {
+		if m := update.Message; m != nil && m.From != nil && countsAsRequest(m) {
+			if allowed, _ := l.Check(m.From.ID, limit, window); !allowed {
 				return nil
 			}
 		}
 		return ctx.Next(update)
 	}
+}
+
+func countsAsRequest(m *telego.Message) bool {
+	return m.Chat.Type == telego.ChatTypePrivate || telegram.MessageCommand(m) != ""
 }

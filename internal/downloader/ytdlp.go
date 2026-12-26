@@ -62,10 +62,10 @@ func execYTDLP(ctx context.Context, r ytdlpRun) ([]byte, string, error) {
 	cmd.Dir = r.dir
 
 	var stdout bytes.Buffer
-	var stderr strings.Builder
+	var stderr tailBuffer
 	errLines := &lineWriter{line: func(line string) {
-		if (r.onLine == nil || !r.onLine(line)) && stderr.Len() < maxStderr {
-			stderr.WriteString(line + "\n")
+		if r.onLine == nil || !r.onLine(line) {
+			_, _ = stderr.Write([]byte(line + "\n"))
 		}
 	}}
 	cmd.Stdout, cmd.Stderr = &stdout, errLines
@@ -87,25 +87,28 @@ func execYTDLP(ctx context.Context, r ytdlpRun) ([]byte, string, error) {
 
 // lineWriter passes each non-empty line to line; yt-dlp and ffmpeg end progress lines with \r.
 type lineWriter struct {
-	buf  []byte
+	buf  tailBuffer
 	line func(string)
 }
 
 func (w *lineWriter) Write(p []byte) (int, error) {
-	w.buf = append(w.buf, p...)
-	for {
-		i := bytes.IndexAny(w.buf, "\r\n")
+	n := len(p)
+	for len(p) > 0 {
+		i := bytes.IndexAny(p, "\r\n")
 		if i < 0 {
-			return len(p), nil
+			_, _ = w.buf.Write(p)
+			break
 		}
-		w.emit(w.buf[:i])
-		w.buf = w.buf[i+1:]
+		_, _ = w.buf.Write(p[:i])
+		w.flush()
+		p = p[i+1:]
 	}
+	return n, nil
 }
 
 func (w *lineWriter) flush() {
 	w.emit(w.buf)
-	w.buf = nil
+	w.buf = w.buf[:0]
 }
 
 func (w *lineWriter) emit(b []byte) {
@@ -140,22 +143,42 @@ func StartYTDLPUpdateLoop(ctx context.Context) {
 func updateToNightly(parent context.Context) {
 	ctx, cancel := context.WithTimeout(parent, 5*time.Minute)
 	defer cancel()
-	_, _, _ = execYTDLP(ctx, ytdlpRun{args: []string{"--update-to", "nightly"}})
+	if _, _, err := execYTDLP(ctx, ytdlpRun{args: []string{"--update-to", "nightly"}}); err != nil && parent.Err() == nil {
+		slog.Warn("yt-dlp nightly update failed", "error", err)
+	}
 }
 
 func (y *ytdlp) writeInfo(ctx context.Context, url, base, cookie string) error {
+	src, parseErr := ParseMediaURL(url)
+	if parseErr != nil {
+		return parseErr
+	}
+	url = src.CanonicalURL
+
 	args := append(y.baseArgs(ctx, cookie), "--write-info-json", "--skip-download", "-o", base, "--", url)
 	_, _, err := y.run(ctx, ytdlpRun{args: args})
 	return err
 }
 
 func (y *ytdlp) infoJSON(ctx context.Context, url, cookie string, extra ...string) ([]byte, error) {
+	src, parseErr := ParseMediaURL(url)
+	if parseErr != nil {
+		return nil, parseErr
+	}
+	url = src.CanonicalURL
+
 	args := append(append(y.baseArgs(ctx, cookie), extra...), "-J", "--", url)
 	out, _, err := y.run(ctx, ytdlpRun{args: args})
 	return out, err
 }
 
 func (y *ytdlp) savePages(ctx context.Context, url, dir, cookie string) error {
+	src, parseErr := ParseMediaURL(url)
+	if parseErr != nil {
+		return parseErr
+	}
+	url = src.CanonicalURL
+
 	// Without --use-extractors yt-dlp would also follow links found in the post.
 	args := append(y.baseArgs(ctx, cookie), "--ignore-no-formats-error", "--write-pages", "--use-extractors", "twitter", "-J", "--", url)
 	_, _, err := y.run(ctx, ytdlpRun{args: args, dir: dir})
@@ -164,7 +187,7 @@ func (y *ytdlp) savePages(ctx context.Context, url, dir, cookie string) error {
 
 func (y *ytdlp) downloadPostVideo(ctx context.Context, info json.RawMessage, base, cookie string) (string, error) {
 	infoPath := base + ".info.json"
-	if err := os.WriteFile(infoPath, info, 0644); err != nil {
+	if err := writeFileAtomic(infoPath, info, 0644); err != nil {
 		return "", err
 	}
 	args := append(y.baseArgs(ctx, cookie),
@@ -179,9 +202,15 @@ func (y *ytdlp) downloadPostVideo(ctx context.Context, info json.RawMessage, bas
 	return base + ".mp4", nil
 }
 
-const subtitleDownloadAttempts = 3
+const subtitleDownloadAttempts = 2
 
 func (y *ytdlp) subtitles(ctx context.Context, url, lang, base, cookie string) error {
+	src, parseErr := ParseMediaURL(url)
+	if parseErr != nil {
+		return parseErr
+	}
+	url = src.CanonicalURL
+
 	args := append(y.baseArgs(ctx, cookie),
 		"--write-sub",
 		"--sub-lang", lang,
@@ -190,25 +219,13 @@ func (y *ytdlp) subtitles(ctx context.Context, url, lang, base, cookie string) e
 		"-o", base,
 		"--", url,
 	)
-	for attempt := 1; ; attempt++ {
-		_, _, err := y.run(ctx, ytdlpRun{args: args})
-		if err == nil {
-			return nil
-		}
-		y.logger.Warn("subtitle download attempt failed",
-			slog.String("url", url), slog.String("lang", lang),
-			slog.Int("attempt", attempt), slog.Int("of", subtitleDownloadAttempts),
-			slog.String("error", truncate(err.Error(), 500)))
-		if attempt == subtitleDownloadAttempts {
-			return fmt.Errorf("yt-dlp subtitle download failed: %w", err)
-		}
-		if err := y.wait(ctx, time.Duration(attempt)*15*time.Second); err != nil {
-			return err
-		}
-	}
+	_, _, err := y.run(ctx, ytdlpRun{args: args})
+	return err
 }
 
 type dlOpts struct {
+	info           []byte
+	probe          **media.Info
 	req            ClipRequest
 	out, cookie    string
 	startMs, endMs float64
@@ -223,11 +240,16 @@ type dlOpts struct {
 func (o dlOpts) sectionMs() float64 { return max(o.endMs-o.startMs, 0) }
 
 func (y *ytdlp) download(ctx context.Context, o dlOpts) error {
-	err := y.downloadViaCDN(ctx, o)
+	src, err := ParseMediaURL(o.req.URL)
+	if err != nil {
+		return err
+	}
+	o.req.URL = src.CanonicalURL
+	err = y.downloadViaCDN(ctx, o)
 	if errors.Is(err, errIncompleteStream) {
 		y.logger.Warn("incomplete stream detected, retrying with fallback fetch strategy", slog.String("url", o.req.URL), slog.Any("error", err))
 		_ = os.Remove(o.out)
-		o.otherClients, o.infoPath = true, ""
+		o.otherClients, o.infoPath, o.info = true, "", nil
 		err = y.downloadViaCDN(ctx, o)
 	}
 	return err
@@ -242,6 +264,9 @@ func (y *ytdlp) downloadViaCDN(ctx context.Context, o dlOpts) error {
 	err := y.downloadOnce(ctx, o)
 	if err == nil {
 		return nil
+	}
+	if permanent(err) || errors.Is(err, errIncompleteStream) || ctx.Err() != nil {
+		return err
 	}
 	if strategy == "primary_first" && isGooglevideoNetworkError(err) {
 		return y.downloadWithFallbackCDN(ctx, o, err)
@@ -276,7 +301,11 @@ func (y *ytdlp) downloadOnce(ctx context.Context, o dlOpts) error {
 	if o.loadInfo != "" {
 		args = append(args, "--load-info-json", o.loadInfo)
 	} else {
-		args = append(args, "--", o.req.URL)
+		src, err := ParseMediaURL(o.req.URL)
+		if err != nil {
+			return err
+		}
+		args = append(args, "--", src.CanonicalURL)
 	}
 
 	y.logger.Info("yt-dlp download starting",
@@ -314,7 +343,10 @@ func (y *ytdlp) downloadOnce(ctx context.Context, o dlOpts) error {
 	}
 
 	if expectedMs > 0 && !o.req.AudioOnly {
-		if info, err := media.Probe(o.out); err == nil && info.VideoDuration > 0 {
+		if info, err := media.ProbeContext(ctx, o.out); err == nil && info.VideoDuration > 0 {
+			if o.probe != nil {
+				*o.probe = info
+			}
 			videoDur, audioDur, expectedSec := info.VideoDuration, info.AudioDuration, expectedMs/1000
 			if expectedSec-videoDur > 2.0 || (expectedSec > 5.0 && audioDur > 0 && math.Abs(videoDur-audioDur) > 2.0) {
 				_ = os.Remove(o.out)
@@ -344,6 +376,9 @@ func (y *ytdlp) baseArgs(ctx context.Context, cookieFile string) []string {
 		"--downloader-args", fmt.Sprintf("ffmpeg_i:-rw_timeout %d", socketTimeout*1_000_000),
 		"--retries", strconv.Itoa(y.cfg.Int(ctx, settings.YTDLPRetries)),
 		"--fragment-retries", "3",
+	}
+	if bin := os.Getenv("FFMPEG_BINARY"); bin != "" {
+		args = append(args, "--ffmpeg-location", bin)
 	}
 	if cookieFile != "" {
 		args = append(args, "--cookies", cookieFile)

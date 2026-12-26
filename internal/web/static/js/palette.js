@@ -1,6 +1,7 @@
 import { $, $$, el } from './api.js';
 import { getArtistsList } from './artists.js';
 import { getReleasesList, filterByArtist } from './releases.js';
+import { openSection, triggerCleanStorage } from './settings.js';
 
 let selectedIndex = 0;
 let items = [];
@@ -59,8 +60,9 @@ function getAvailableActions() {
       title: 'Clean Downloads Storage',
       type: 'Storage',
       action: () => {
+        openSection('downloads');
         onSwitchTab?.('settings');
-        $('#clean-storage-btn')?.click();
+        triggerCleanStorage();
       },
     },
   ];
@@ -78,17 +80,18 @@ function renderPaletteResults(query) {
   const releases = getReleasesList();
 
   items = [];
+  const limit = 15;
 
-  // Match system actions
-  actions.forEach((act) => {
+  for (const act of actions) {
+    if (items.length >= limit) break;
     if (!q || act.title.toLowerCase().includes(q)) {
       items.push(act);
     }
-  });
+  }
 
-  // Match artists
   if (q) {
-    artists.forEach((a) => {
+    for (const a of artists) {
+      if (items.length >= limit) break;
       if (a.name.toLowerCase().includes(q)) {
         items.push({
           title: a.name,
@@ -99,10 +102,10 @@ function renderPaletteResults(query) {
           },
         });
       }
-    });
+    }
 
-    // Match releases
-    releases.slice(0, 100).forEach((r) => {
+    for (const r of releases) {
+      if (items.length >= limit) break;
       if (`${r.artist} - ${r.title}`.toLowerCase().includes(q)) {
         items.push({
           title: `${r.artist} — ${r.title} (${r.date})`,
@@ -113,15 +116,12 @@ function renderPaletteResults(query) {
           },
         });
       }
-    });
+    }
   }
-
-  // Cap results to 15 items for speed & responsiveness
-  items = items.slice(0, 15);
 
   if (!items.length) {
     $('#palette-input')?.removeAttribute('aria-activedescendant');
-    container.appendChild(el('div', { class: 'empty', style: 'padding:1.5rem 0' }, 'No matching commands or items.'));
+    container.appendChild(el('div', { class: 'empty empty-compact' }, 'No matching commands or items.'));
     return;
   }
 
@@ -135,11 +135,8 @@ function renderPaletteResults(query) {
       'aria-selected': String(idx === selectedIndex),
     });
 
-    const left = el('span', null, item.title);
-    const right = el('span', { class: 'item-type' }, item.type);
-
-    itemEl.appendChild(left);
-    itemEl.appendChild(right);
+    itemEl.appendChild(el('span', null, item.title));
+    itemEl.appendChild(el('span', { class: 'item-type' }, item.type));
 
     itemEl.addEventListener('click', () => {
       closePalette();
@@ -168,6 +165,11 @@ function updateSelection() {
   $('#palette-input')?.setAttribute('aria-activedescendant', `palette-opt-${selectedIndex}`);
 }
 
+function isOutsideDialog(dialog, e) {
+  const r = dialog.getBoundingClientRect();
+  return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+}
+
 export function initPalette() {
   const input = $('#palette-input');
   const dialog = $('#cmd-palette');
@@ -180,16 +182,20 @@ export function initPalette() {
     input?.removeAttribute('aria-activedescendant');
   });
 
-  // Fallbacks for browsers without invoker commands / closedby="any".
   if (!('commandForElement' in HTMLButtonElement.prototype)) {
     closeBtn?.addEventListener('click', closePalette);
   }
+  // Fallback for browsers without closedby="any" using pointerdown+pointerup to ignore drags.
   if (!('closedBy' in HTMLDialogElement.prototype)) {
-    dialog?.addEventListener('click', (e) => {
-      if (e.target !== dialog) return; // keyboard-fired clicks on inner controls report 0,0
-      const r = dialog.getBoundingClientRect();
-      const inside = e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom;
-      if (!inside) closePalette();
+    let downOnBackdrop = false;
+    dialog?.addEventListener('pointerdown', (e) => {
+      downOnBackdrop = e.target === dialog && isOutsideDialog(dialog, e);
+    });
+    dialog?.addEventListener('pointerup', (e) => {
+      if (downOnBackdrop && e.target === dialog && isOutsideDialog(dialog, e)) {
+        closePalette();
+      }
+      downOnBackdrop = false;
     });
   }
 
@@ -218,12 +224,9 @@ export function initPalette() {
         closePalette();
         items[selectedIndex].action();
       }
-    } else if (e.key === 'Escape') {
-      closePalette();
     }
   });
 
-  // Global hotkey Cmd+K / Ctrl+K
   window.addEventListener('keydown', (e) => {
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
       e.preventDefault();

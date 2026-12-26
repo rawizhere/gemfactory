@@ -3,100 +3,108 @@ package worker
 import (
 	"context"
 	"errors"
-	"strconv"
 	"time"
 
 	"log/slog"
 
-	"gemfactory/internal/notify"
 	"gemfactory/internal/service"
 )
 
-type ReleaseChecker struct {
-	releaseService *service.ReleaseService
-	logger         *slog.Logger
-	interval       time.Duration
-	notifier       *notify.AdminNotifier
-	alerted        bool
+const startupDelay = 30 * time.Second
+
+type releaseParser interface {
+	ParseReleasesForYears(ctx context.Context, years []int) (int, error)
 }
 
-func NewReleaseChecker(releaseService *service.ReleaseService, logger *slog.Logger, initialInterval time.Duration, notifier *notify.AdminNotifier) *ReleaseChecker {
+type adminSender interface {
+	SendErr(ctx context.Context, text string) error
+}
+
+type ReleaseChecker struct {
+	releases releaseParser
+	logger   *slog.Logger
+	interval time.Duration
+	notifier adminSender
+	loc      *time.Location
+	now      func() time.Time
+	alerted  bool
+}
+
+// NewReleaseChecker creates a checker that picks the scraped years in loc; nil means the local time zone.
+func NewReleaseChecker(releases releaseParser, logger *slog.Logger, interval time.Duration, notifier adminSender, loc *time.Location) *ReleaseChecker {
+	if loc == nil {
+		loc = time.Local
+	}
 	return &ReleaseChecker{
-		releaseService: releaseService,
-		logger:         logger,
-		interval:       initialInterval,
-		notifier:       notifier,
+		releases: releases,
+		logger:   logger,
+		interval: interval,
+		notifier: notifier,
+		loc:      loc,
+		now:      time.Now,
 	}
 }
 
 func (w *ReleaseChecker) Start(ctx context.Context) {
 	w.logger.Info("Release checker started", slog.Duration("interval", w.interval))
+	defer w.logger.Info("Release checker stopped")
 
 	ticker := time.NewTicker(w.interval)
 	defer ticker.Stop()
 
-	startupTimer := time.NewTimer(30 * time.Second)
+	startupTimer := time.NewTimer(startupDelay)
 	defer startupTimer.Stop()
-
-	select {
-	case <-startupTimer.C:
-		w.checkReleases(ctx)
-	case <-ctx.Done():
-		return
-	}
 
 	for {
 		select {
+		case <-startupTimer.C:
+			w.checkReleases(ctx)
 		case <-ticker.C:
 			w.checkReleases(ctx)
 		case <-ctx.Done():
-			w.logger.Info("Release checker stopped")
 			return
 		}
 	}
+}
+
+func yearsToCheck(now time.Time) []int {
+	years := []int{now.Year()}
+	if now.Month() == time.January {
+		years = append(years, now.Year()-1)
+	}
+	if now.Month() >= time.October {
+		years = append(years, now.Year()+1)
+	}
+	return years
 }
 
 func (w *ReleaseChecker) checkReleases(ctx context.Context) {
-	now := time.Now()
-	years := []int{now.Year()}
-	if now.Month() == time.January {
-		years = append(years, now.Year()-1) // late backfills
+	years := yearsToCheck(w.now().In(w.loc))
+	_, err := w.releases.ParseReleasesForYears(ctx, years)
+	switch {
+	case ctx.Err() != nil:
+		return
+	case errors.Is(err, service.ErrParseRunning):
+		w.logger.Info("Release check skipped, another scrape is running")
+		return
+	case err != nil:
+		w.logger.Error("Failed to check releases", slog.Any("years", years), slog.Any("error", err))
 	}
-	if now.Month() >= time.October {
-		years = append(years, now.Year()+1) // early comebacks
-	}
-
-	var parseErr error
-	for _, year := range years {
-		_, err := w.releaseService.ParseReleasesForYear(ctx, strconv.Itoa(year))
-		if errors.Is(err, service.ErrParseRunning) {
-			w.logger.Info("Release check skipped, another scrape is running")
-			return
-		}
-		if err != nil {
-			w.logger.Error("Failed to check releases", slog.Int("year", year), slog.Any("error", err))
-			if parseErr == nil {
-				parseErr = err
-			}
-		}
-	}
-
-	w.reportHealth(ctx, parseErr)
+	w.reportHealth(ctx, err)
 }
 
-// reportHealth notifies the admin once when parsing breaks and once when it recovers.
 func (w *ReleaseChecker) reportHealth(ctx context.Context, parseErr error) {
-	if parseErr != nil {
-		if w.alerted {
-			w.logger.Warn("Release parsing still failing", slog.Any("error", parseErr))
-			return
-		}
-		w.alerted = true
-		w.notifier.Send(ctx, "Release parsing is failing.\nError: "+parseErr.Error()+"\nCheck the scraper user agents in the web admin settings.")
+	failing := parseErr != nil
+	if failing == w.alerted {
 		return
 	}
-	if w.alerted {
-		w.alerted = false
-		w.notifier.Send(ctx, "Release parsing has recovered.")
+	text := "Release parsing has recovered."
+	if failing {
+		text = "Release parsing is failing.\nError: " + parseErr.Error() + "\nCheck the scraper user agents in the web admin settings."
 	}
+	if err := w.notifier.SendErr(ctx, text); err != nil {
+		w.logger.Warn("Failed to notify the admin", slog.Any("error", err))
+		return
+	}
+	w.alerted = failing
 }

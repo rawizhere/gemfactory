@@ -6,8 +6,6 @@ import (
 	"strings"
 	"time"
 
-	"log/slog"
-
 	"github.com/mymmrac/telego"
 	"github.com/mymmrac/telego/telegoutil"
 
@@ -17,16 +15,14 @@ import (
 )
 
 type Manager struct {
-	logger            *slog.Logger
 	config            *config.Config
 	tg                *telegram.Client
 	allMonthsKeyboard telego.InlineKeyboardMarkup
 }
 
-func NewManager(tg *telegram.Client, config *config.Config, logger *slog.Logger) *Manager {
+func NewManager(tg *telegram.Client, config *config.Config) *Manager {
 	k := &Manager{
 		tg:     tg,
-		logger: logger,
 		config: config,
 	}
 
@@ -59,13 +55,7 @@ func (k *Manager) initAllMonthsKeyboard() {
 
 // GetMainKeyboard offers the previous, current and next month.
 func (k *Manager) GetMainKeyboard() *telego.InlineKeyboardMarkup {
-	loc, err := time.LoadLocation(k.config.Timezone)
-	if err != nil {
-		k.logger.Error("Failed to load timezone", slog.String("timezone", k.config.Timezone), slog.Any("error", err))
-		loc = time.UTC
-	}
-
-	cur := time.Now().In(loc).Month()
+	cur := time.Now().In(k.config.Location()).Month()
 	return telegoutil.InlineKeyboard(telegoutil.InlineKeyboardRow(
 		monthButton((cur+10)%12+1), // previous month
 		monthButton(cur),

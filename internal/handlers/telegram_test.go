@@ -3,6 +3,8 @@ package handlers
 import (
 	"context"
 	"encoding/json"
+	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -32,6 +34,29 @@ type fakeAPI struct {
 	mu      sync.Mutex
 	texts   []string
 	methods []string
+	bodies  []string
+	failing map[string]bool
+}
+
+func (f *fakeAPI) fail(method string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.failing == nil {
+		f.failing = map[string]bool{}
+	}
+	f.failing[method] = true
+}
+
+func (f *fakeAPI) count(method string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	n := 0
+	for _, m := range f.methods {
+		if m == method {
+			n++
+		}
+	}
+	return n
 }
 
 func (f *fakeAPI) called(method string) bool {
@@ -56,8 +81,8 @@ func (m memConfig) GetAll(context.Context) ([]model.Config, error) {
 	return out, nil
 }
 
-func (m memConfig) Set(_ context.Context, key, value string) error {
-	m[key] = value
+func (m memConfig) SetMany(_ context.Context, values map[string]string) error {
+	maps.Copy(m, values)
 	return nil
 }
 
@@ -68,11 +93,19 @@ func newTestBase(t *testing.T, cfg memConfig) (*BaseHandler, *fakeAPI) {
 		var body struct {
 			Text string `json:"text"`
 		}
-		_ = json.NewDecoder(r.Body).Decode(&body)
+		raw, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(raw, &body)
+		method := path.Base(r.URL.Path)
 		api.mu.Lock()
 		api.texts = append(api.texts, body.Text)
-		api.methods = append(api.methods, path.Base(r.URL.Path))
+		api.methods = append(api.methods, method)
+		api.bodies = append(api.bodies, string(raw))
+		failing := api.failing[method]
 		api.mu.Unlock()
+		if failing {
+			_, _ = w.Write([]byte(`{"ok":false,"error_code":400,"description":"refused"}`))
+			return
+		}
 		_, _ = w.Write([]byte(`{"ok":true,"result":{"message_id":7,"date":1,"chat":{"id":1,"type":"private"}}}`))
 	}))
 	t.Cleanup(srv.Close)
@@ -121,7 +154,8 @@ func TestMaxIntervalsPerMessage(t *testing.T) {
 	h.Clip(context.Background(), privateMessage("/clip "+url+" 0:01 0:02 0:03 0:04 0:05 0:06"))
 	require.Equal(t, want, api.sent())
 
-	h.Implicit(context.Background(), privateMessage(url+" 0:01 0:02 0:03 0:04 0:05 0:06"))
+	msg := privateMessage(url + " 0:01 0:02 0:03 0:04 0:05 0:06")
+	h.Implicit(context.Background(), msg, downloader.DetectImplicitClips(msg.Text))
 	require.Equal(t, append(want, want...), api.sent())
 
 	require.False(t, h.tooManyClips(context.Background(), 1, 2))
@@ -162,16 +196,14 @@ func TestParseRejectsUnknownMonth(t *testing.T) {
 
 func TestOnlyPlainXLinkTranslatesCaption(t *testing.T) {
 	const url = "https://x.com/u/status/42"
-	const notice = "Couldn't translate the caption"
+	const notice = "translate the caption"
 	t.Setenv("GEMINI_API_KEY", "")
 
 	for text, wantNotice := range map[string]bool{
-		url + " ru":                  true,
-		url:                          false,
-		url + " ru nodesc":           false,
-		"/subs " + url + " ru nollm": false,
-		"/gif " + url + " ru":        false,
-		"/clip " + url + " ru":       false,
+		url + " ru":            true,
+		url:                    false,
+		url + " ru nodesc":     false,
+		"/clip " + url + " ru": false,
 	} {
 		t.Run(text, func(t *testing.T) {
 			base, api := newTestBase(t, memConfig{})
@@ -183,16 +215,13 @@ func TestOnlyPlainXLinkTranslatesCaption(t *testing.T) {
 				[]byte(`{"title":"원문","caption":"<b>원문</b>","tweet_text":"원문","items":[{"name":"tw_42_1.jpg"}]}`), 0644))
 			h := NewClipHandlers(base, downloader.NewService(nil, base.Services.Settings, dir, base.Logger), nil)
 
-			switch msg := privateMessage(text); {
-			case strings.HasPrefix(text, "/subs"):
-				h.Subs(context.Background(), msg)
-			case strings.HasPrefix(text, "/gif"):
-				h.Gif(context.Background(), msg)
-			case strings.HasPrefix(text, "/clip"):
-				h.Clip(context.Background(), msg)
-			default:
-				h.DirectLink(context.Background(), msg, url)
+			ctx, cancel := context.WithCancel(context.Background())
+			if msg := privateMessage(text); strings.HasPrefix(text, "/clip") {
+				h.Clip(ctx, msg)
+			} else {
+				h.DirectLink(ctx, msg, url)
 			}
+			cancel()
 
 			require.Eventually(t, func() bool { return api.called("deleteMessage") }, 5*time.Second, 5*time.Millisecond)
 			require.True(t, api.called("sendPhoto"))

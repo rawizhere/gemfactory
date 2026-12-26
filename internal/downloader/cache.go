@@ -3,9 +3,11 @@ package downloader
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"syscall"
 	"time"
 
 	"gemfactory/internal/settings"
@@ -49,7 +51,7 @@ func writeCacheMarker(outputPath string, m cacheMarker) {
 	if err != nil {
 		return
 	}
-	if err := os.WriteFile(markerPath(outputPath), data, 0644); err != nil {
+	if err := writeFileAtomic(markerPath(outputPath), data, 0644); err != nil {
 		slog.Warn("failed to write cache marker", "path", markerPath(outputPath), "error", err)
 	}
 }
@@ -83,30 +85,32 @@ func (s *Service) CleanupOnce(ctx context.Context) (int, int64) {
 	retention := s.retentionPeriod(ctx)
 	cutoff := time.Now().Add(-retention)
 
-	protected := make(map[string]bool)
-	s.mu.Lock()
-	for _, j := range s.jobs {
-		if j.status == statusRunning && j.videoID != "" {
-			protected[j.videoID] = true
-		}
-	}
-	s.mu.Unlock()
-
+	s.cleanupMu.Lock()
+	defer s.cleanupMu.Unlock()
+	protected := s.protectedVideos()
+	var dirs []string
 	var removed int
 	var freed int64
 
 	err := filepath.WalkDir(s.dataDir, func(path string, d os.DirEntry, err error) error {
 		if err != nil {
-			return nil // skip unreadable entries
+			if !errors.Is(err, os.ErrNotExist) {
+				s.logger.Warn("cleanup walk failed", "error", err)
+			}
+			return nil
 		}
 		if d.IsDir() {
 			if path != s.dataDir && protected[d.Name()] {
 				return filepath.SkipDir
 			}
+			if path != s.dataDir {
+				dirs = append(dirs, path)
+			}
 			return nil
 		}
 		info, statErr := d.Info()
 		if statErr != nil {
+			s.logger.Warn("cleanup stat failed", "error", statErr)
 			return nil
 		}
 		// dataDir holds only downloader output, so any stale file (mp3, photos, .part leftovers) goes.
@@ -117,6 +121,8 @@ func (s *Service) CleanupOnce(ctx context.Context) (int, int64) {
 		if rmErr := os.Remove(path); rmErr == nil {
 			removed++
 			freed += size
+		} else {
+			s.logger.Warn("cleanup remove failed", "error", rmErr)
 		}
 		return nil
 	})
@@ -124,7 +130,11 @@ func (s *Service) CleanupOnce(ctx context.Context) (int, int64) {
 		s.logger.Warn("cleanup walk failed", slog.String("dir", s.dataDir), slog.Any("error", err))
 	}
 
-	pruneEmptyDirs(s.dataDir)
+	for i := len(dirs) - 1; i >= 0; i-- {
+		if err := os.Remove(dirs[i]); err != nil && !errors.Is(err, syscall.ENOTEMPTY) && !errors.Is(err, os.ErrNotExist) {
+			s.logger.Warn("cleanup directory failed", "error", err)
+		}
+	}
 
 	// Prune completed in-memory jobs to bound memory usage.
 	s.mu.Lock()
@@ -151,18 +161,19 @@ func (s *Service) CleanupOnce(ctx context.Context) (int, int64) {
 	return removed, freed
 }
 
-// pruneEmptyDirs removes empty leaf directories bottom-up.
-func pruneEmptyDirs(root string) {
-	var dirs []string
-	_ = filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
-		if err == nil && d.IsDir() && path != root {
-			dirs = append(dirs, path)
-		}
-		return nil
-	})
-	for i := len(dirs) - 1; i >= 0; i-- {
-		_ = os.Remove(dirs[i]) // only removes empty dirs
+func (s *Service) protectedVideos() map[string]bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	protected := map[string]bool{}
+	for id := range s.leases {
+		protected[id] = true
 	}
+	for _, j := range s.jobs {
+		if j.status == statusRunning || j.status == statusDone && time.Since(j.finishedAt) < 5*time.Minute {
+			protected[j.videoID] = true
+		}
+	}
+	return protected
 }
 
 // retentionPeriod resolves DOWNLOAD_RETENTION_HOURS with DB → env → default (24h) precedence.

@@ -3,48 +3,94 @@ package settings
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"os"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"gemfactory/internal/model"
 )
 
+const (
+	loadTimeout = 10 * time.Second
+	retryDelay  = 2 * time.Second
+)
+
+// ErrNoStore is returned by writes on a Provider without a config table.
+var ErrNoStore = errors.New("settings storage is not available")
+
 // Provider serves config values from an in-memory copy of the config table,
 // falling back to environment variables and then to the key's default.
-// One Provider is shared by the app; writes through Set refresh the copy. A nil Provider reads env and defaults only.
+// One Provider is shared by the app; writes refresh the copy. A nil Provider reads env and defaults only.
 type Provider struct {
-	repo  model.ConfigRepository
-	mu    sync.Mutex
-	vals  map[string]string
-	stale bool
-	subs  []func()
+	repo       model.ConfigRepository
+	retryDelay time.Duration
+
+	mu        sync.Mutex
+	vals      map[string]string
+	version   uint64
+	loaded    uint64
+	loading   chan struct{}
+	lastErr   error
+	retryFrom time.Time
+	subs      []func()
 }
 
 func New(repo model.ConfigRepository) *Provider {
-	return &Provider{repo: repo}
+	return &Provider{repo: repo, retryDelay: retryDelay}
 }
 
-func (p *Provider) load(ctx context.Context) map[string]string {
+func (p *Provider) load(ctx context.Context) (map[string]string, error) {
 	if p == nil || p.repo == nil {
-		return nil
+		return nil, nil
 	}
+	for {
+		p.mu.Lock()
+		if p.vals != nil && p.loaded == p.version {
+			defer p.mu.Unlock()
+			return p.vals, nil
+		}
+		if p.lastErr != nil && time.Now().Before(p.retryFrom) {
+			defer p.mu.Unlock()
+			return p.vals, p.lastErr
+		}
+		if p.loading == nil {
+			p.loading = make(chan struct{})
+			go p.reload(context.WithoutCancel(ctx), p.version, p.loading)
+		}
+		vals, done := p.vals, p.loading
+		p.mu.Unlock()
+
+		select {
+		case <-done:
+		case <-ctx.Done():
+			return vals, ctx.Err()
+		}
+	}
+}
+
+func (p *Provider) reload(ctx context.Context, version uint64, done chan struct{}) {
+	ctx, cancel := context.WithTimeout(ctx, loadTimeout)
+	defer cancel()
+	rows, err := p.repo.GetAll(ctx)
+
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.vals == nil || p.stale {
-		rows, err := p.repo.GetAll(ctx)
-		if err != nil {
-			return p.vals
-		}
-		p.stale = false
-		p.vals = make(map[string]string, len(rows))
-		for _, c := range rows {
-			p.vals[c.Key] = strings.TrimSpace(c.Value)
-		}
+	defer close(done)
+	p.loading, p.lastErr = nil, err
+	if err != nil {
+		p.retryFrom = time.Now().Add(p.retryDelay)
+		return
 	}
-	return p.vals
+	p.loaded = version
+	p.vals = make(map[string]string, len(rows))
+	for _, c := range rows {
+		p.vals[c.Key] = strings.TrimSpace(c.Value)
+	}
 }
 
 // Invalidate makes the next read reload the table.
@@ -53,24 +99,50 @@ func (p *Provider) Invalidate() {
 		return
 	}
 	p.mu.Lock()
-	p.stale = true
+	p.version++
+	p.retryFrom = time.Time{}
 	p.mu.Unlock()
 }
 
-// Set stores a value in the config table and refreshes the cache.
+// Set stores one value; see SetMany.
 func (p *Provider) Set(ctx context.Context, name, value string) error {
-	err := p.repo.Set(ctx, name, value)
+	return p.SetMany(ctx, map[string]string{name: value})
+}
+
+// SetMany validates and stores the values together, then tells OnChange subscribers once if that worked.
+func (p *Provider) SetMany(ctx context.Context, values map[string]string) error {
+	if p == nil || p.repo == nil {
+		return ErrNoStore
+	}
+	if len(values) == 0 {
+		return nil
+	}
+	checked := make(map[string]string, len(values))
+	for name, v := range values {
+		if k, ok := Lookup(name); ok {
+			var err error
+			if v, err = k.Check(v); err != nil {
+				return fmt.Errorf("%s: %w", name, err)
+			}
+		}
+		checked[name] = v
+	}
+
+	err := p.repo.SetMany(ctx, checked)
 	p.Invalidate()
+	if err != nil {
+		return err
+	}
 	p.mu.Lock()
 	subs := slices.Clone(p.subs)
 	p.mu.Unlock()
 	for _, f := range subs {
 		f()
 	}
-	return err
+	return nil
 }
 
-// OnChange registers f to run after every Set, for code that waits on a value instead of reading it when needed.
+// OnChange registers f to run after every successful write, for code that waits on a value instead of reading it when needed.
 func (p *Provider) OnChange(f func()) {
 	if p == nil {
 		return
@@ -80,13 +152,18 @@ func (p *Provider) OnChange(f func()) {
 	p.subs = append(p.subs, f)
 }
 
-// Resolve returns the effective value of k and its source: "db", "env" or "default".
+// Resolve returns the effective value of k and its source: "db", "env" or "default". Invalid values are skipped.
 func (p *Provider) Resolve(ctx context.Context, k Key) (value, source string) {
-	if v := p.load(ctx)[k.Name]; v != "" {
+	vals, _ := p.load(ctx)
+	return resolve(vals, k)
+}
+
+func resolve(vals map[string]string, k Key) (value, source string) {
+	if v, ok := k.accept(vals[k.Name]); ok {
 		return v, "db"
 	}
-	if env := strings.TrimSpace(os.Getenv(k.Name)); env != "" {
-		return env, "env"
+	if v, ok := k.accept(os.Getenv(k.Name)); ok {
+		return v, "env"
 	}
 	return k.Def, "default"
 }
@@ -97,13 +174,10 @@ func (p *Provider) Value(ctx context.Context, k Key) string {
 	return v
 }
 
-// Int returns the effective value of k as an integer; zero counts only where the key allows it, else the default applies.
+// Int returns the effective value of k as an integer.
 func (p *Provider) Int(ctx context.Context, k Key) int {
-	if v, err := strconv.Atoi(p.Value(ctx, k)); err == nil && (v > 0 || v == 0 && k.Range != nil && k.Range.Min == 0) {
-		return v
-	}
-	v, _ := strconv.Atoi(k.Def)
-	return v
+	n, _ := strconv.Atoi(p.Value(ctx, k))
+	return n
 }
 
 // Bool reports whether the effective value of k is truthy.
@@ -113,19 +187,32 @@ func (p *Provider) Bool(ctx context.Context, k Key) bool {
 
 // AdminID returns the learned Telegram user ID of the configured admin, or 0 while it is unknown.
 func (p *Provider) AdminID(ctx context.Context, username string) int64 {
-	if owner := p.Value(ctx, AdminChatOwner); owner == "" || !strings.EqualFold(owner, username) {
-		return 0
-	}
-	id, _ := strconv.ParseInt(p.Value(ctx, AdminChatID), 10, 64)
+	id, _ := p.AdminIDWithStatus(ctx, username)
 	return id
 }
 
-// IsTruthy reports whether s is a truthy string ("1", "true", "yes", "on").
-func IsTruthy(s string) bool {
-	switch strings.ToLower(strings.TrimSpace(s)) {
-	case "1", "true", "yes", "on":
-		return true
-	default:
-		return false
+// AdminIDWithStatus is AdminID that tells "not learned yet" (0, nil) from "the config table could not be read" (0, error).
+func (p *Provider) AdminIDWithStatus(ctx context.Context, username string) (int64, error) {
+	vals, err := p.load(ctx)
+	owner, _ := resolve(vals, AdminChatOwner)
+	raw, _ := resolve(vals, AdminChatID)
+	if owner != "" && strings.EqualFold(bareUsername(owner), bareUsername(username)) {
+		if id, parseErr := strconv.ParseInt(raw, 10, 64); parseErr == nil && id > 0 {
+			return id, nil
+		}
 	}
+	return 0, err
 }
+
+// SetAdminIdentity stores the admin's Telegram user ID together with the username it was learned for.
+func (p *Provider) SetAdminIdentity(ctx context.Context, id int64, owner string) error {
+	return p.SetMany(ctx, map[string]string{
+		AdminChatID.Name:    strconv.FormatInt(id, 10),
+		AdminChatOwner.Name: bareUsername(owner),
+	})
+}
+
+func bareUsername(s string) string { return strings.TrimPrefix(strings.TrimSpace(s), "@") }
+
+// IsTruthy reports whether s is a truthy string ("1", "true", "yes", "on").
+func IsTruthy(s string) bool { return normalizeBool(strings.TrimSpace(s)) == "true" }

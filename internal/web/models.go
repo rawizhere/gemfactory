@@ -1,7 +1,6 @@
 package web
 
 import (
-	"encoding/json"
 	"net/http"
 
 	"gemfactory/internal/translate"
@@ -15,21 +14,20 @@ func (s *Server) getModels(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, err)
 		return
 	}
-	writeJSON(w, map[string]any{"models": models})
+	writeJSON(w, http.StatusOK, map[string]any{"models": models})
 }
 
 // checkModels pings the requested models in parallel and returns their statuses.
 func (s *Server) checkModels(w http.ResponseWriter, r *http.Request) {
-	var req struct {
+	req, ok := decodeJSON[struct {
 		Models []string `json:"models"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, "invalid request body", http.StatusBadRequest)
+	}](w, r)
+	if !ok {
 		return
 	}
 	if len(req.Models) == 0 {
 		http.Error(w, "models list is required", http.StatusBadRequest)
 		return
 	}
-	writeJSON(w, translate.CheckModels(r.Context(), s.translationConfig(r.Context()).Key, req.Models))
+	writeJSON(w, http.StatusOK, translate.CheckModels(r.Context(), s.translationConfig(r.Context()).Key, req.Models))
 }

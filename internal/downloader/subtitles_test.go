@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -165,7 +166,8 @@ func TestVideoIDFromURL(t *testing.T) {
 	require.Error(t, err, "expected error for unsupported URL")
 
 	require.True(t, IsTikTokURL("https://www.tiktok.com/@user/video/123"))
-	require.True(t, IsShortsURL("https://youtube.com/shorts/abc"))
+	require.True(t, IsShortsURL("https://youtube.com/shorts/dQw4w9WgXcQ"))
+	require.False(t, IsShortsURL("https://youtube.com/shorts/abc"), "short ID must be 11 chars")
 	require.True(t, IsDirectDownloadURL("https://vm.tiktok.com/123"), "expected true for direct download helpers")
 	require.True(t, IsDirectDownloadURL("https://www.instagram.com/reel/Dep3CZWR5P1/"))
 	require.True(t, IsDirectDownloadURL("https://x.com/u/status/2112165463400808469"))
@@ -194,8 +196,8 @@ func TestResolveSubtitleTrack(t *testing.T) {
 
 	enUSRes, err := ResolveSubtitleTrack(meta, "en-US", nil, false)
 	require.NoError(t, err)
-	require.Equal(t, "en", enUSRes.FinalLang, "want en direct: %+v", enUSRes)
-	require.Empty(t, enUSRes.TargetLang, "want en direct: %+v", enUSRes)
+	require.Equal(t, "en-US", enUSRes.FinalLang, "want en-US direct: %+v", enUSRes)
+	require.Empty(t, enUSRes.TargetLang, "want en-US direct: %+v", enUSRes)
 
 	ruRes, err := ResolveSubtitleTrack(meta, "ru", nil, false)
 	require.NoError(t, err)
@@ -237,6 +239,59 @@ func TestResolveSubtitleTrack(t *testing.T) {
 	emptyMeta := &SourceMeta{}
 	_, err = ResolveSubtitleTrack(emptyMeta, "en", nil, false)
 	require.Error(t, err, "expected error when no subtitles exist")
+
+	regionalMeta := &SourceMeta{
+		Subtitles: map[string][]SubtitleTrack{
+			"pt-BR": {{Ext: "vtt", URL: "https://example.com/pt-br"}},
+			"ru-RU": {{Ext: "vtt", URL: "https://example.com/ru-ru"}},
+		},
+	}
+	regRes, err := ResolveSubtitleTrack(regionalMeta, "ru", nil, false)
+	require.NoError(t, err)
+	require.Equal(t, "pt-BR", regRes.SourceLang)
+	require.Equal(t, "ru", regRes.TargetLang)
+}
+
+func TestResolveSubtitleTrackKeepsRegions(t *testing.T) {
+	tracks := func(keys ...string) map[string][]SubtitleTrack {
+		subs := map[string][]SubtitleTrack{}
+		for _, k := range keys {
+			subs[k] = []SubtitleTrack{{Ext: "vtt", URL: "https://example.com/" + k}}
+		}
+		return subs
+	}
+	for _, tt := range []struct {
+		name           string
+		meta           SourceMeta
+		requested      string
+		pref           []string
+		source, target string
+	}{
+		{"exact region", SourceMeta{Subtitles: tracks("zh", "zh-CN", "zh-TW")}, "zh-TW", nil, "zh-TW", ""},
+		{"region in another case", SourceMeta{Subtitles: tracks("pt-BR", "pt-PT")}, "pt-br", nil, "pt-BR", ""},
+		{"base language", SourceMeta{Subtitles: tracks("pt", "pt-PT")}, "pt-BR", nil, "pt", ""},
+		{"another region", SourceMeta{Subtitles: tracks("en-GB", "ko")}, "en-US", nil, "en-GB", ""},
+		{"any region of a base request", SourceMeta{Subtitles: tracks("en", "pt-BR")}, "pt", nil, "pt-BR", ""},
+		{"video language", SourceMeta{Language: "zh-TW", Subtitles: tracks("en", "zh-CN", "zh-TW")}, "ru", nil, "zh-TW", "ru"},
+		{"preferred region", SourceMeta{Subtitles: tracks("en", "pt-BR", "pt-PT")}, "ru", []string{"pt-PT"}, "pt-PT", "ru"},
+		{"regional target", SourceMeta{Subtitles: tracks("en")}, "zh-TW", nil, "en", "zh-TW"},
+		{"ru is never its own source", SourceMeta{Language: "ru-RU", Subtitles: tracks("en", "ru-RU")}, "ru", []string{"ru-RU"}, "en", "ru"},
+	} {
+		res, err := ResolveSubtitleTrack(&tt.meta, tt.requested, tt.pref, false)
+		require.NoError(t, err, tt.name)
+		final := tt.target
+		if final == "" {
+			final = tt.source
+		}
+		require.Equal(t, SubtitleTrackResolution{TrackURL: "https://example.com/" + tt.source, SourceLang: tt.source, TargetLang: tt.target, FinalLang: final}, *res, tt.name)
+	}
+
+	_, err := ResolveSubtitleTrack(&SourceMeta{Subtitles: tracks("ru", "ru-RU")}, "ru-RU", nil, false)
+	require.ErrorIs(t, err, errNoSubtitles)
+}
+
+func TestFormatCaptionEscapesHTML(t *testing.T) {
+	require.Equal(t, "<b>A &amp; B</b>\n\n#&lt;b&gt; #R&amp;B", FormatCaption("A & B", []string{"#<b>", "#R&B"}))
 }
 
 func TestFormatCaption(t *testing.T) {
@@ -422,17 +477,23 @@ func TestVTTTextLines(t *testing.T) {
 func TestParseNetscapeCookies(t *testing.T) {
 	content := "# Netscape HTTP Cookie File\n\n" +
 		".youtube.com\tTRUE\t/\tTRUE\t1893456000\tSID\tabc\n" +
-		"youtube.com\tFALSE\t/\tFALSE\t0\tEMPTY\n" +
+		"#HttpOnly_.youtube.com\tTRUE\t/\tTRUE\t1893456000\tHSID\txyz\n" +
+		"youtube.com\tFALSE\t/\tFALSE\t0\tEMPTY\t\n" +
 		"short\tline\n"
 	cookies := ParseNetscapeCookies(content)
-	require.Len(t, cookies, 2)
+	require.Len(t, cookies, 3)
 	require.Equal(t, ".youtube.com", cookies[0].Domain)
 	require.Equal(t, "SID", cookies[0].Name)
 	require.Equal(t, "abc", cookies[0].Value)
 	require.True(t, cookies[0].Secure)
+	require.False(t, cookies[0].HttpOnly)
 	require.Equal(t, int64(1893456000), cookies[0].Expires.Unix())
-	require.Equal(t, "EMPTY", cookies[1].Name)
-	require.True(t, cookies[1].Expires.IsZero())
+	require.Equal(t, "HSID", cookies[1].Name)
+	require.Equal(t, "xyz", cookies[1].Value)
+	require.True(t, cookies[1].HttpOnly)
+	require.Equal(t, "EMPTY", cookies[2].Name)
+	require.Empty(t, cookies[2].Value)
+	require.True(t, cookies[2].Expires.IsZero())
 }
 
 func TestParseVTTMalformedTimingKeepsOwnCue(t *testing.T) {
@@ -461,21 +522,40 @@ func TestParseVTTMalformedTimingKeepsOwnCue(t *testing.T) {
 func TestSubtitlesFallBackToYTDLP(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 	defer srv.Close()
-	meta := &SourceMeta{Subtitles: map[string][]SubtitleTrack{"en": {{Ext: "vtt", URL: srv.URL + "/api/timedtext?v=abc"}}}}
+	const vid = "dQw4w9WgXcQ"
+	meta := &SourceMeta{Subtitles: map[string][]SubtitleTrack{"en": {{Ext: "vtt", URL: srv.URL + "/api/timedtext?v=" + vid}}}}
 	s := newTestService(t)
 	noWait := func(context.Context, time.Duration) error { return nil }
 	s.ytdlp.wait, s.subs.wait = noWait, noWait
 	dir := t.TempDir()
-	r := subtitleRequest{videoID: "abc", lang: "en", endMs: 3000, dir: dir, outPath: filepath.Join(dir, "out.vtt")}
+	r := subtitleRequest{
+		url:     "https://www.youtube.com/watch?v=" + vid,
+		videoID: vid,
+		lang:    "en",
+		endMs:   3000,
+		dir:     dir,
+		outPath: filepath.Join(dir, "out.vtt"),
+	}
 
-	s.ytdlp.run = func(context.Context, ytdlpRun) ([]byte, string, error) {
+	write := func(run ytdlpRun, data string) error {
+		return os.WriteFile(run.args[slices.Index(run.args, "-o")+1]+".en.vtt", []byte(data), 0644)
+	}
+	s.ytdlp.run = func(_ context.Context, run ytdlpRun) ([]byte, string, error) {
+		require.NoError(t, write(run, "WEBVTT\n\n00:0"))
 		return nil, "", newYTDLPError(errors.New("exit status 1"), "")
 	}
 	_, _, err := s.subs.forClip(context.Background(), meta, r)
 	require.Equal(t, string(errSubsNotServed), userMessage(err))
+	left, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	require.Empty(t, left, "a failed run leaves no partial file")
 
-	s.ytdlp.run = func(context.Context, ytdlpRun) ([]byte, string, error) {
-		return nil, "", os.WriteFile(filepath.Join(dir, "fullsubs_abc.en.vtt"), []byte(sampleVTT), 0644)
+	s.ytdlp.run = func(context.Context, ytdlpRun) ([]byte, string, error) { return nil, "", nil }
+	_, _, err = s.subs.forClip(context.Background(), meta, r)
+	require.ErrorIs(t, err, errNoSubtitles, "yt-dlp found nothing to write")
+
+	s.ytdlp.run = func(_ context.Context, run ytdlpRun) ([]byte, string, error) {
+		return nil, "", write(run, sampleVTT)
 	}
 	path, translatedBy, err := s.subs.forClip(context.Background(), meta, r)
 	require.NoError(t, err)
@@ -484,6 +564,24 @@ func TestSubtitlesFallBackToYTDLP(t *testing.T) {
 
 	r.startMs, r.endMs = 60000, 70000
 	path, _, err = s.subs.forClip(context.Background(), meta, r)
-	require.NoError(t, err)
+	require.ErrorIs(t, err, errNoSubtitles)
 	require.Empty(t, path, "nobody speaks there")
+}
+
+func TestSplitNetscapeKeepsRawLines(t *testing.T) {
+	raw := "#HttpOnly_.x.com\tTRUE\t/\tTRUE\t1893456000.5\tid\t\"v1\""
+	lines := SplitNetscape("# comment\n" + raw + "\r\n.x.com\tTRUE\t/\tTRUE\t0\tlast\n.x.com\tTRUE\n")
+	require.Len(t, lines, 2)
+	require.Equal(t, raw, lines[0].Raw)
+	require.True(t, lines[0].HTTPOnly)
+	require.Equal(t, ".x.com", lines[0].Fields[0])
+	exp, err := lines[0].Expires()
+	require.NoError(t, err)
+	require.Equal(t, int64(1893456000), exp.Unix())
+	require.Empty(t, lines[1].Fields[6], "a trimmed empty value still counts")
+
+	for _, bad := range []string{"-1", "NaN", "inf", "soon"} {
+		_, err := NetscapeLine{Fields: [7]string{4: bad}}.Expires()
+		require.Error(t, err, bad)
+	}
 }

@@ -91,8 +91,8 @@ func runFFmpeg(ctx context.Context, args []string, expectedMs float64, onProgres
 	if track {
 		args = append([]string{"-progress", "pipe:1", "-nostats"}, args...)
 	}
-	cmd := command(ctx, bin, args...)
-	var stderr strings.Builder
+	cmd := command(ctx, bin, append([]string{"-hide_banner"}, args...)...)
+	var stderr tailBuffer
 	cmd.Stderr = &stderr
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
@@ -119,31 +119,32 @@ func runFFmpeg(ctx context.Context, args []string, expectedMs float64, onProgres
 		}
 	}
 	if err := cmd.Wait(); err != nil {
-		return fmt.Errorf("ffmpeg failed: %w: %s", err, truncate(stderr.String(), 2000))
+		return fmt.Errorf("ffmpeg failed: %w: %s", err, string(stderr[max(0, len(stderr)-2000):]))
 	}
 	return nil
 }
 
 func (s *Service) ReencodeWithSubs(ctx context.Context, clipPath, trimmedVTT string, gif bool, expectedDurationMS float64, onProgress func(ProgressUpdate)) (string, error) {
+	return s.reencode(ctx, clipPath, trimmedVTT, gif, expectedDurationMS, onProgress, nil)
+}
+
+func (s *Service) reencode(ctx context.Context, clipPath, trimmedVTT string, gif bool, expectedDurationMS float64, onProgress func(ProgressUpdate), info *media.Info) (string, error) {
 	opts := s.GetEncodeOptions(ctx, trimmedVTT != "")
 	maxSizeBytes := int64(opts.MaxFileMB) << 20
 	tmpPath := strings.TrimSuffix(clipPath, filepath.Ext(clipPath)) + "_reencoded.mp4"
 
 	// One probe serves both the fast-path codec check and the duration fallback.
 	fastPath := trimmedVTT == "" && !gif
-	var info *media.Info
-	if fastPath || expectedDurationMS <= 0 {
-		info, _ = media.Probe(clipPath)
+	if info == nil && (fastPath || expectedDurationMS <= 0) {
+		info, _ = media.ProbeContext(ctx, clipPath)
 	}
 
 	// Fast path: no subtitles, no gif -> try ultra-fast remux if already Apple/H.264/AAC compatible and under size limit.
 	if fastPath && isAppleCompatible(info) {
 		err := runFFmpeg(ctx, []string{"-y", "-nostdin", "-i", clipPath, "-c", "copy", "-movflags", "+faststart", tmpPath}, 0, nil)
 		if err == nil {
-			if fi, serr := os.Stat(tmpPath); serr == nil && fi.Size() <= maxSizeBytes {
-				if renErr := os.Rename(tmpPath, clipPath); renErr == nil {
-					return clipPath, nil
-				}
+			if fi, serr := os.Stat(tmpPath); serr == nil && fi.Size() > 0 && fi.Size() <= maxSizeBytes {
+				return tmpPath, nil
 			}
 		} else {
 			s.logger.Debug("fast remux fallback to full reencode", slog.Any("error", err))
@@ -163,7 +164,7 @@ func (s *Service) ReencodeWithSubs(ctx context.Context, clipPath, trimmedVTT str
 		vfilters = append(vfilters, fmt.Sprintf("subtitles=%s:force_style=%s", escapeFilterPath(trimmedVTT), subtitleStyle))
 	}
 	if maxVideoKbps > 0 && maxVideoKbps < 2800 {
-		vfilters = append(vfilters, "scale=w=1280:h=720:force_original_aspect_ratio=decrease:force_divisible_by=2")
+		vfilters = append(vfilters, "scale=w='min(iw,if(gt(ih,iw),720,1280))':h='min(ih,if(gt(ih,iw),1280,720))':force_original_aspect_ratio=decrease:force_divisible_by=2")
 	} else {
 		vfilters = append(vfilters, "scale=trunc(iw/2)*2:trunc(ih/2)*2")
 	}
@@ -206,7 +207,7 @@ func (s *Service) ReencodeWithSubs(ctx context.Context, clipPath, trimmedVTT str
 		}
 
 		fi, serr := os.Stat(tmpPath)
-		if serr != nil || fi.Size() <= maxSizeBytes || attempt >= 1 || maxVideoKbps <= 0 {
+		if serr != nil || fi.Size() <= maxSizeBytes || attempt >= 1 || capKbps <= 500 {
 			break
 		}
 		// rescale the cap by the measured overshoot and encode once more
@@ -214,10 +215,10 @@ func (s *Service) ReencodeWithSubs(ctx context.Context, clipPath, trimmedVTT str
 		s.logger.Info("re-encode overshot the size budget, retrying with lower cap", slog.Int("cap_kbps", capKbps), slog.Int64("bytes", fi.Size()))
 	}
 
-	if err := os.Rename(tmpPath, clipPath); err != nil {
-		return "", fmt.Errorf("replace clip with re-encoded file: %w", err)
+	if err := checkFileSize(tmpPath, maxSizeBytes); err != nil {
+		return "", err
 	}
-	return clipPath, nil
+	return tmpPath, nil
 }
 
 // isAppleCompatible reports whether a probed file is H.264 (yuv420p) with AAC or no audio.
@@ -229,7 +230,7 @@ func isAppleCompatible(info *media.Info) bool {
 
 func (s *Service) ExtractAudioMP3(ctx context.Context, inputPath, outMP3Path string, expectedDurationMS float64, onProgress func(ProgressUpdate)) error {
 	tmpMP3 := strings.TrimSuffix(outMP3Path, ".mp3") + "_tmp.mp3"
-	args := []string{"-y", "-nostdin", "-i", inputPath, "-vn", "-c:a", "libmp3lame", "-q:a", "2", tmpMP3}
+	args := []string{"-y", "-nostdin", "-i", inputPath, "-vn", "-c:a", "libmp3lame", "-b:a", "192k", tmpMP3}
 	if err := runFFmpeg(ctx, args, expectedDurationMS, onProgress); err != nil {
 		_ = os.Remove(tmpMP3)
 		return fmt.Errorf("mp3 extract: %w", err)

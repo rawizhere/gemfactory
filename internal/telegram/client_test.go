@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/mymmrac/telego/telegoapi"
 	"github.com/stretchr/testify/require"
@@ -31,4 +33,18 @@ func TestRetryCallerSkipsStreams(t *testing.T) {
 		require.Error(t, err)
 		require.Equal(t, tc.want, next.calls, name)
 	}
+}
+
+func TestParseRetryAfter(t *testing.T) {
+	require.Equal(t, time.Duration(0), parseRetryAfter(nil))
+	require.Equal(t, time.Duration(0), parseRetryAfter(&telegoapi.Response{}))
+	require.Equal(t, time.Duration(0), parseRetryAfter(&telegoapi.Response{
+		Error: &telegoapi.Error{ErrorCode: http.StatusTooManyRequests},
+	}))
+	require.Equal(t, 3*time.Second, parseRetryAfter(&telegoapi.Response{
+		Error: &telegoapi.Error{
+			ErrorCode:  http.StatusTooManyRequests,
+			Parameters: &telegoapi.ResponseParameters{RetryAfter: 3},
+		},
+	}))
 }

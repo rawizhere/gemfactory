@@ -6,6 +6,7 @@ import (
 	"context"
 	_ "embed"
 	"fmt"
+	"html"
 	"html/template"
 	"log/slog"
 	"strings"
@@ -67,7 +68,7 @@ func (h *UserHandlers) Help(ctx context.Context, message *telego.Message) {
 		"\nDirect links: Send TikTok, YouTube Shorts, Instagram or X posts (photos and videos) directly.\n" +
 		"X captions: Add <code>ru</code> or <code>en</code> after the link to translate, e.g. <code>&lt;url&gt; en</code>\n" +
 		"Topic help: <code>/help clip</code>, <code>/help subs</code>, etc.\n\n" +
-		fmt.Sprintf("Admin: @%s", h.Config.AdminUsername)
+		"Admin: @" + html.EscapeString(strings.TrimPrefix(h.Config.AdminUsername, "@"))
 	_ = h.TG.SendMessageWithMarkup(ctx, message.Chat.ID, text, h.Keyboard.GetMainKeyboard())
 }
 
@@ -78,32 +79,19 @@ func (h *UserHandlers) Month(ctx context.Context, message *telego.Message) {
 		return
 	}
 
-	args := parts[1:]
-	month := strings.ToLower(args[0])
+	month, year, femaleOnly, maleOnly, ok := parseMonthArgs(parts[1:])
+	if !ok {
+		_ = h.TG.SendMessage(ctx, message.Chat.ID, "Usage: /month &lt;month&gt; [year] [-f|-m], e.g. /month march 2025 -f")
+		return
+	}
 	if model.MonthNumber(month) == 0 {
 		_ = h.TG.SendMessageWithMarkup(ctx, message.Chat.ID, "Unknown month. Use a full English name, e.g. /month march", h.Keyboard.GetMainKeyboard())
 		return
 	}
-	femaleOnly := false
-	maleOnly := false
-	year := ""
-
-	for i, arg := range args[1:] {
-		switch arg {
-		case "-f":
-			femaleOnly = true
-		case "-m":
-			maleOnly = true
-		default:
-			if year == "" && i == 0 {
-				year = arg
-			}
-		}
-	}
 
 	monthQuery := month
 	if year != "" {
-		monthQuery = fmt.Sprintf("%s-%s", month, year)
+		monthQuery = month + "-" + year
 	}
 
 	list, err := h.Services.Release.GetReleasesForMonth(ctx, monthQuery, femaleOnly, maleOnly)
@@ -111,7 +99,28 @@ func (h *UserHandlers) Month(ctx context.Context, message *telego.Message) {
 		h.HandleError(ctx, message.Chat.ID, err, "Error retrieving releases")
 		return
 	}
-	_ = h.sendList(ctx, message.Chat, releasesWidget(list), list.HTML(), h.Keyboard.GetMainKeyboard())
+	_ = h.sendList(ctx, message.Chat, func() releasesWidgetData { return releasesWidget(list) }, list.HTML, h.Keyboard.GetMainKeyboard())
+}
+
+func parseMonthArgs(args []string) (month, year string, femaleOnly, maleOnly, ok bool) {
+	var words []string
+	for _, arg := range args {
+		switch arg {
+		case "-f":
+			femaleOnly = true
+		case "-m":
+			maleOnly = true
+		default:
+			words = append(words, arg)
+		}
+	}
+	if len(words) == 0 || len(words) > 2 || len(words) == 2 && !isYear(words[1]) {
+		return "", "", false, false, false
+	}
+	if len(words) == 2 {
+		year = words[1]
+	}
+	return strings.ToLower(words[0]), year, femaleOnly, maleOnly, true
 }
 
 // HandleMonthCallback shows releases for the "month_<name>" callback data.
@@ -122,9 +131,10 @@ func (h *UserHandlers) HandleMonthCallback(ctx context.Context, callback *telego
 	month := strings.TrimPrefix(callback.Data, "month_")
 	list, err := h.Services.Release.GetReleasesForMonth(ctx, month, false, false)
 	if err != nil {
-		return fmt.Errorf("failed to get releases for month %s: %w", month, err)
+		h.HandleError(ctx, callback.Message.GetChat().ID, err, "Error retrieving releases")
+		return nil
 	}
-	return h.sendList(ctx, callback.Message.GetChat(), releasesWidget(list), list.HTML(), h.Keyboard.GetMainKeyboard())
+	return h.sendList(ctx, callback.Message.GetChat(), func() releasesWidgetData { return releasesWidget(list) }, list.HTML, h.Keyboard.GetMainKeyboard())
 }
 
 func (h *UserHandlers) Artists(ctx context.Context, message *telego.Message) {
@@ -133,38 +143,37 @@ func (h *UserHandlers) Artists(ctx context.Context, message *telego.Message) {
 		h.HandleError(ctx, message.Chat.ID, err, "Error retrieving artist list")
 		return
 	}
-	_ = h.sendList(ctx, message.Chat, artistsWidget(list), list.HTML(), h.Keyboard.GetMainKeyboard())
+	_ = h.sendList(ctx, message.Chat, func() releasesWidgetData { return artistsWidget(list) }, list.HTML, h.Keyboard.GetMainKeyboard())
 }
 
 func (h *UserHandlers) Search(ctx context.Context, message *telego.Message) {
-	parts := strings.SplitN(message.Text, " ", 2)
-	if len(parts) < 2 {
+	artist := commandArgs(message.Text)
+	if artist == "" {
 		_ = h.TG.SendMessage(ctx, message.Chat.ID, "Usage: /search &lt;artist_name&gt;")
 		return
 	}
 
-	list, err := h.Services.Release.GetByArtist(ctx, strings.TrimSpace(parts[1]))
+	list, err := h.Services.Release.GetByArtist(ctx, artist)
 	if err != nil {
 		h.HandleError(ctx, message.Chat.ID, err, "Search error")
 		return
 	}
-	_ = h.sendList(ctx, message.Chat, releasesWidget(list), list.HTML(), nil)
+	_ = h.sendList(ctx, message.Chat, func() releasesWidgetData { return releasesWidget(list) }, list.HTML, nil)
 }
 
-// sendList sends the widget when it is enabled and accepted, else the text.
-func (h *UserHandlers) sendList(ctx context.Context, chat telego.Chat, data releasesWidgetData, text string, markup telego.ReplyMarkup) error {
+func (h *UserHandlers) sendList(ctx context.Context, chat telego.Chat, data func() releasesWidgetData, text func() string, markup telego.ReplyMarkup) error {
 	if h.sendReleasesWidget(ctx, chat, data, markup) {
 		return nil
 	}
-	return h.TG.SendMessageWithMarkup(ctx, chat.ID, text, markup)
+	return h.TG.SendMessageWithMarkup(ctx, chat.ID, text(), markup)
 }
 
-func (h *UserHandlers) sendReleasesWidget(ctx context.Context, chat telego.Chat, data releasesWidgetData, markup telego.ReplyMarkup) bool {
+func (h *UserHandlers) sendReleasesWidget(ctx context.Context, chat telego.Chat, data func() releasesWidgetData, markup telego.ReplyMarkup) bool {
 	if chat.Type != telego.ChatTypePrivate || !h.Services.Settings.Bool(ctx, settings.WidgetReleasesEnabled) {
 		return false
 	}
 
-	htmlStr, err := renderReleasesWidget(data)
+	htmlStr, err := renderReleasesWidget(data())
 	if err != nil {
 		h.Logger.Debug("Skipping releases widget", slog.Any("error", err))
 		return false

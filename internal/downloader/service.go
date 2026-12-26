@@ -2,8 +2,10 @@ package downloader
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
+	"gemfactory/internal/media"
 	"os"
 	"path/filepath"
 	"slices"
@@ -34,7 +36,11 @@ type Service struct {
 	jobs       map[string]*job
 	order      []string
 
-	fileLocks     map[string]*sync.Mutex
+	cleanupMu     sync.Mutex
+	leases        map[string]int
+	shutdownCtx   context.Context
+	stop          context.CancelFunc
+	fileLocks     [128]sync.Mutex
 	translatePost func(ctx context.Context, cfg translate.Config, text, lang string) (string, error)
 }
 
@@ -49,9 +55,10 @@ func NewService(cookies model.CookieRepository, cfg *settings.Provider, dataDir 
 		subs:    &subtitles{cfg: cfg, ytdlp: yt, logger: logger, wait: sleep},
 		jobs:    make(map[string]*job),
 
-		fileLocks:     make(map[string]*sync.Mutex),
+		leases:        make(map[string]int),
 		translatePost: translate.Post,
 	}
+	s.shutdownCtx, s.stop = context.WithCancel(context.Background())
 	s.cond = sync.NewCond(&s.mu)
 	cfg.OnChange(s.wakeQueue)
 	return s
@@ -64,7 +71,9 @@ func (s *Service) wakeQueue() {
 	s.cond.Broadcast()
 }
 
-func (s *Service) acquireSlot(ctx context.Context) {
+func (s *Service) acquireSlot(ctx context.Context) error {
+	stop := context.AfterFunc(ctx, s.wakeQueue)
+	defer stop()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for {
@@ -72,9 +81,12 @@ func (s *Service) acquireSlot(ctx context.Context) {
 		s.mu.Unlock()
 		limit := s.cfg.Int(ctx, settings.DownloadConcurrency)
 		s.mu.Lock()
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if s.activeJobs < limit {
 			s.activeJobs++
-			return
+			return nil
 		}
 		if wakes == s.wakes {
 			s.cond.Wait()
@@ -98,41 +110,72 @@ func (s *Service) Submit(ctx context.Context, req ClipRequest, w Watcher) error 
 	if req.URL == "" {
 		return errors.New("url is required")
 	}
-	videoID, err := videoIDFromURL(req.URL)
+	if err := req.validateMode(); err != nil {
+		return err
+	}
+	src, err := ParseMediaURL(req.URL)
 	if err != nil {
 		return err
 	}
+	req.URL = src.CanonicalURL
+	videoID := src.ID
 	if req.Quality == "" && !req.HQ && !req.Shorts {
 		req.Quality = "1080p"
 	}
-	id := clipName(videoID, req, startMs, endMs)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := s.shutdownCtx.Err(); err != nil {
+		return err
+	}
+	variant := settingsHash(s.GetEncodeOptions(ctx, req.SubsLang != ""), translate.ResolveConfig(ctx, s.cfg), req)
+	id := clipName(videoID, req, startMs, endMs) + variant
+	s.cleanupMu.Lock()
+	defer s.cleanupMu.Unlock()
 
 	s.mu.Lock()
-	if j, ok := s.jobs[id]; ok {
-		switch {
-		case j.status == statusRunning:
-			wt := watch(w)
-			j.watchers = append(j.watchers, wt)
-			wt.showLocked(j.state)
-			s.mu.Unlock()
-			return nil
-		case j.status == statusDone && !j.result.TranslationFailed && j.result.onDisk():
-			state, res := j.state, j.result
-			s.mu.Unlock()
-			go func() {
-				w.Update(state)
-				w.Done(res)
-			}()
-			return nil
-		}
+	if j, ok := s.jobs[id]; ok && j.status == statusRunning {
+		wt := watch(w)
+		j.watchers = append(j.watchers, wt)
+		wt.showLocked(j.state)
+		s.mu.Unlock()
+		return nil
 	}
-	j := &job{id: id, videoID: videoID, req: req, status: statusRunning, watchers: []*watching{watch(w)}}
+	s.leases[videoID]++
+	j := &job{id: id, variant: variant, videoID: videoID, req: req, status: statusRunning, watchers: []*watching{watch(w)}}
 	s.jobs[id] = j
 	s.order = append(slices.DeleteFunc(s.order, func(other string) bool { return other == id }), id)
 	s.mu.Unlock()
 
-	go s.run(context.WithoutCancel(ctx), j)
+	go func() {
+		defer s.releaseLease(videoID)
+		ctx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		stop := context.AfterFunc(s.shutdownCtx, cancel)
+		defer stop()
+		s.run(ctx, j)
+	}()
 	return nil
+}
+
+func settingsHash(opts EncodeOptions, cfg translate.Config, req ClipRequest) string {
+	h := sha256.New()
+	_, _ = fmt.Fprintf(h, "%q/%q/%q/%d", opts.CRF, opts.Preset, opts.AudioBitrate, opts.MaxFileMB)
+	_, _ = fmt.Fprintf(h, "/%t/%q/%q/%q", cfg.YouTubeOnly, cfg.Model, cfg.Prompt, cfg.SourcePrefRU)
+	_, _ = fmt.Fprintf(h, "/%t/%t", req.Shorts, req.NoDesc)
+	return fmt.Sprintf("-%x", h.Sum(nil)[:8])
+}
+
+// Shutdown cancels running downloads and wakes queued jobs.
+func (s *Service) Shutdown() { s.stop() }
+
+func (s *Service) releaseLease(id string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.leases[id]--
+	if s.leases[id] == 0 {
+		delete(s.leases, id)
+	}
 }
 
 // jobTimeout bounds the work of one job.
@@ -140,8 +183,10 @@ const jobTimeout = time.Hour
 
 func (s *Service) run(ctx context.Context, j *job) {
 	s.setStage(j, StageQueued, "")
-	s.acquireSlot(ctx)
-	defer s.releaseSlot()
+	if err := s.acquireSlot(ctx); err != nil {
+		s.fail(j, err)
+		return
+	}
 
 	// Starts after the queue wait, so a hung yt-dlp or ffmpeg cannot hold the slot forever.
 	ctx, cancel := context.WithTimeout(ctx, jobTimeout)
@@ -152,6 +197,10 @@ func (s *Service) run(ctx context.Context, j *job) {
 		produce = s.producePost
 	}
 	res, err := produce(ctx, j)
+	s.releaseSlot()
+	if ctx.Err() != nil {
+		err = ctx.Err()
+	}
 	if err != nil {
 		s.fail(j, err)
 		return
@@ -161,12 +210,15 @@ func (s *Service) run(ctx context.Context, j *job) {
 }
 
 func (s *Service) produceClip(ctx context.Context, j *job) (Result, error) {
-	// Serve instantly when this exact request was produced before.
 	clipPath := s.outputPathFor(j)
 	if marker := readCacheHit(clipPath); marker != nil {
-		return s.cachedResult(j, clipPath, marker), nil
+		if !j.req.Full() {
+			if _, _, err := s.resolveSegmentBounds(ctx, nil, j.req); err != nil {
+				return Result{}, err
+			}
+		}
+		return s.cachedResult(ctx, j, clipPath, marker)
 	}
-
 	s.setStage(j, StageMetadata, "")
 	cookieFile, cleanup, err := s.prepareCookieFile(ctx, cookieDomainFor(j.req.URL))
 	if err != nil {
@@ -193,9 +245,15 @@ func (s *Service) produceClip(ctx context.Context, j *job) (Result, error) {
 	unlock := s.lockFiles(c.path)
 	defer unlock()
 	if marker := readCacheHit(c.path); marker != nil {
-		return s.cachedResult(j, c.path, marker), nil
+		return s.cachedResult(ctx, j, c.path, marker)
 	}
 
+	stage, err := os.MkdirTemp(filepath.Dir(c.path), ".stage-*")
+	if err != nil {
+		return Result{}, err
+	}
+	defer func() { _ = os.RemoveAll(stage) }()
+	c.raw = filepath.Join(stage, "source.mp4")
 	var translation string
 	switch {
 	case j.req.AudioOnly:
@@ -220,7 +278,7 @@ func (s *Service) produceClip(ctx context.Context, j *job) (Result, error) {
 		Translation: translation,
 	})
 	var caption string
-	if j.req.Shorts && j.req.Full() {
+	if j.req.Shorts && j.req.Full() && !j.req.NoDesc {
 		caption = FormatCaption(DisplayTitle(meta), CaptionHashtags(meta))
 	}
 	return clipResult(c.path, caption), nil
@@ -231,15 +289,13 @@ type clipJob struct {
 	meta           *SourceMeta
 	cookieFile     string
 	startMs, endMs float64
-	path           string
+	path, raw      string
+	probe          *media.Info
 }
 
 func (s *Service) fetchSource(ctx context.Context, c *clipJob, out string) error {
-	if _, err := os.Stat(out); !os.IsNotExist(err) {
-		return nil
-	}
 	s.setStage(c.job, StageDownload, "")
-	err := s.ytdlp.download(ctx, dlOpts{req: c.req, out: out, cookie: c.cookieFile, infoPath: s.infoPath(c.videoID),
+	err := s.ytdlp.download(ctx, dlOpts{req: c.req, probe: &c.probe, out: out, cookie: c.cookieFile, info: c.meta.raw,
 		startMs: c.startMs, endMs: c.endMs, vertical: c.meta.IsVertical(), onProgress: s.progressOf(c)})
 	if err != nil {
 		return fmt.Errorf("download failed: %w", err)
@@ -261,10 +317,7 @@ func (s *Service) makeAudio(ctx context.Context, c *clipJob) error {
 			}
 		}
 	}
-	if _, err := os.Stat(c.path); !os.IsNotExist(err) {
-		return nil
-	}
-	rawMedia := filepath.Join(s.workbenchDir(c.videoID), c.id+"_raw.mp4")
+	rawMedia := c.raw
 	if err := s.fetchSource(ctx, c, rawMedia); err != nil {
 		return err
 	}
@@ -276,17 +329,19 @@ func (s *Service) makeAudio(ctx context.Context, c *clipJob) error {
 }
 
 func (s *Service) makeWhole(ctx context.Context, c *clipJob) error {
-	if err := s.fetchSource(ctx, c, c.path); err != nil {
+	if err := s.fetchSource(ctx, c, c.raw); err != nil {
 		return err
 	}
 	s.setStage(c.job, StageReencode, "")
-	finalPath, err := s.ReencodeWithSubs(ctx, c.path, "", false, 0, nil)
+	finalPath, err := s.ReencodeWithSubs(ctx, c.raw, "", false, 0, nil)
 	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		s.logger.Warn("re-encode failed, sending the file as downloaded", slog.String("job", c.id), slog.Any("error", err))
-		return nil
+		finalPath = c.raw
 	}
-	c.path = finalPath
-	return nil
+	return os.Rename(finalPath, c.path)
 }
 
 func (s *Service) makeSegment(ctx context.Context, c *clipJob) (translation string, err error) {
@@ -298,7 +353,7 @@ func (s *Service) makeSegment(ctx context.Context, c *clipJob) (translation stri
 			url: c.req.URL, videoID: c.videoID, lang: lang, noLLM: c.req.SubsNoLLM, cookieFile: c.cookieFile,
 			startMs: c.startMs, endMs: c.endMs,
 			dir:         dir,
-			outPath:     filepath.Join(dir, clipName(c.videoID, c.req, c.startMs, c.endMs)+"_trimmed.vtt"),
+			outPath:     filepath.Join(filepath.Dir(c.raw), "trimmed.vtt"),
 			onTranslate: func(detail string) { s.setStage(c.job, StageTranslate, detail) },
 		})
 		if err != nil {
@@ -309,19 +364,19 @@ func (s *Service) makeSegment(ctx context.Context, c *clipJob) (translation stri
 		}
 	}
 
-	if err := s.fetchSource(ctx, c, c.path); err != nil {
+	if err := s.fetchSource(ctx, c, c.raw); err != nil {
 		return "", err
 	}
 	s.setStage(c.job, StageReencode, "")
-	c.path, err = s.ReencodeWithSubs(ctx, c.path, trimmedVTT, c.req.GIF, c.endMs-c.startMs, s.progressOf(c))
+	final, err := s.reencode(ctx, c.raw, trimmedVTT, c.req.GIF, c.endMs-c.startMs, s.progressOf(c), c.probe)
 	if err != nil {
 		return "", fmt.Errorf("re-encode failed: %w", err)
 	}
-	return translation, nil
+	return translation, os.Rename(final, c.path)
 }
 
 func clipResult(path, caption string) Result {
-	return Result{Media: []PostMedia{{Path: path, Video: true}}, Caption: caption}
+	return Result{Media: []PostMedia{{Path: path, Video: filepath.Ext(path) != ".mp3"}}, Caption: caption}
 }
 
 // clipName is the base name shared by job IDs and output files: "<id>_full<variant>" or "<id>_<start>-<end><variant>".
@@ -338,7 +393,7 @@ func (s *Service) outputPath(j *job, startMs, endMs float64) string {
 	if j.req.AudioOnly {
 		ext = ".mp3"
 	}
-	return filepath.Join(s.workbenchDir(j.videoID), clipName(j.videoID, j.req, startMs, endMs)+ext)
+	return filepath.Join(s.workbenchDir(j.videoID), clipName(j.videoID, j.req, startMs, endMs)+j.variant+ext)
 }
 
 // outputPathFor is the output file for the request's bounds as given (before clamping).
@@ -347,7 +402,10 @@ func (s *Service) outputPathFor(j *job) string {
 	return s.outputPath(j, startMs, endMs)
 }
 
-func (s *Service) cachedResult(j *job, clipPath string, marker *cacheMarker) Result {
+func (s *Service) cachedResult(ctx context.Context, j *job, clipPath string, marker *cacheMarker) (Result, error) {
+	if err := checkFileSize(clipPath, s.telegramFileLimitBytes(ctx)); err != nil {
+		return Result{}, err
+	}
 	s.logger.Info("cache hit", slog.String("job", j.id), slog.String("output", clipPath))
 	title := marker.Title
 	if marker.AltTitle != "" {
@@ -357,10 +415,10 @@ func (s *Service) cachedResult(j *job, clipPath string, marker *cacheMarker) Res
 		st.Title, st.Hashtags, st.Translator = title, marker.Tags, marker.Translation
 	})
 	caption := ""
-	if marker.Title != "" {
+	if j.req.Shorts && j.req.Full() && !j.req.NoDesc {
 		caption = FormatCaption(title, marker.Tags[:min(len(marker.Tags), 5)])
 	}
-	return clipResult(clipPath, caption)
+	return clipResult(clipPath, caption), nil
 }
 
 func (s *Service) workbenchDir(videoID string) string {
@@ -392,18 +450,10 @@ func (s *Service) GetStorageUsage() (totalBytes int64, fileCount int, err error)
 }
 
 func (s *Service) CleanStorage() (freedBytes int64, removedFiles int, err error) {
-	s.mu.Lock()
+	s.cleanupMu.Lock()
+	defer s.cleanupMu.Unlock()
 	dir := s.dataDir
-	protectedVideoIDs := make(map[string]bool)
-	now := time.Now()
-	for _, j := range s.jobs {
-		// Recently finished jobs may still be uploading their output.
-		if j.videoID != "" && (j.status == statusRunning || j.status == statusDone && now.Sub(j.finishedAt) < 5*time.Minute) {
-			protectedVideoIDs[j.videoID] = true
-		}
-	}
-	s.mu.Unlock()
-
+	protectedVideoIDs := s.protectedVideos()
 	if _, err := os.Stat(dir); os.IsNotExist(err) {
 		return 0, 0, nil
 	}
@@ -422,14 +472,23 @@ func (s *Service) CleanStorage() (freedBytes int64, removedFiles int, err error)
 		targetPath := filepath.Join(dir, name)
 		var targetBytes int64
 		var targetFiles int
-		_ = filepath.Walk(targetPath, func(path string, info os.FileInfo, err error) error {
-			if err == nil && !info.IsDir() {
+		walkErr := filepath.Walk(targetPath, func(path string, info os.FileInfo, err error) error {
+			if err != nil {
+				return err
+			}
+			if !info.IsDir() {
 				targetBytes += info.Size()
 				targetFiles++
 			}
 			return nil
 		})
-		if rmErr := os.RemoveAll(targetPath); rmErr == nil {
+		if walkErr != nil {
+			err = errors.Join(err, walkErr)
+			continue
+		}
+		if rmErr := os.RemoveAll(targetPath); rmErr != nil {
+			err = errors.Join(err, rmErr)
+		} else {
 			freedBytes += targetBytes
 			removedFiles += targetFiles
 		}
@@ -441,13 +500,14 @@ func (s *Service) CleanStorage() (freedBytes int64, removedFiles int, err error)
 			delete(s.jobs, id)
 		}
 	}
+	s.order = slices.DeleteFunc(s.order, func(id string) bool { return s.jobs[id] == nil })
 	s.mu.Unlock()
 
 	s.logger.Info("Downloads storage cleaned",
 		slog.Int64("freed_bytes", freedBytes),
 		slog.Int("removed_files", removedFiles),
 	)
-	return freedBytes, removedFiles, nil
+	return freedBytes, removedFiles, err
 }
 
 // EncodeOptions contains video and audio encoding configuration for ffmpeg.
@@ -512,12 +572,11 @@ func (s *Service) telegramFileLimitBytes(ctx context.Context) int64 {
 	return int64(s.cfg.Int(ctx, settings.TGFileLimitMB)) << 20
 }
 
-// checkFullAudioLength rejects a full track that cannot fit the upload limit at ~190 kbps (libmp3lame -q:a 2).
 func checkFullAudioLength(durationSec float64, limitBytes int64) error {
 	if durationSec <= 0 {
 		return userError("video length is unknown (live stream?). Add start and end times")
 	}
-	maxSec := float64(limitBytes) * 8 / 190_000
+	maxSec := float64(limitBytes) * 8 / 192_000
 	if durationSec > maxSec {
 		return userError(fmt.Sprintf("video is too long for a full MP3 (%.0f s), maximum is %.0f seconds. Add start and end times", durationSec, maxSec))
 	}
@@ -528,6 +587,9 @@ func checkFileSize(path string, limitBytes int64) error {
 	st, err := os.Stat(path)
 	if err != nil {
 		return fmt.Errorf("output file missing: %w", err)
+	}
+	if !st.Mode().IsRegular() || st.Size() == 0 {
+		return errors.New("empty or invalid output file")
 	}
 	if st.Size() > limitBytes {
 		return userError(fmt.Sprintf(

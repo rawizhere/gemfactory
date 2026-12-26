@@ -2,12 +2,15 @@ package downloader
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"gemfactory/internal/settings"
@@ -42,11 +45,15 @@ func (s *subtitles) forClip(ctx context.Context, meta *SourceMeta, r subtitleReq
 	}
 
 	fullVTT := filepath.Join(r.dir, "fullsubs_"+r.videoID+"."+track.SourceLang+".vtt")
-	if _, err := os.Stat(fullVTT); os.IsNotExist(err) {
-		if err := s.fetchFull(ctx, r, track, fullVTT); err != nil {
+	unlock := lockSharedFile(fullVTT)
+	if _, err := os.Stat(fullVTT); errors.Is(err, os.ErrNotExist) {
+		err = s.fetchFull(ctx, r, track, fullVTT)
+		if err != nil {
+			unlock()
 			return "", "", err
 		}
 	}
+	unlock()
 	if _, err := os.Stat(fullVTT); err != nil {
 		return "", "", fmt.Errorf("language %q: %w", track.FinalLang, errNoSubtitles)
 	}
@@ -56,7 +63,7 @@ func (s *subtitles) forClip(ctx context.Context, meta *SourceMeta, r subtitleReq
 		return "", "", fmt.Errorf("failed to process subtitles: %w", err)
 	}
 	if cues == 0 {
-		return "", "", nil
+		return "", "", fmt.Errorf("no subtitle cues in selected interval: %w", errNoSubtitles)
 	}
 	if track.TargetLang == "" {
 		return r.outPath, "", nil
@@ -92,7 +99,6 @@ func (s *subtitles) translate(ctx context.Context, cfg translate.Config, title s
 }
 
 func (s *subtitles) fetchFull(ctx context.Context, r subtitleRequest, track *SubtitleTrackResolution, fullVTT string) error {
-	base := filepath.Join(r.dir, "fullsubs_"+r.videoID)
 	var dlErr error
 	for attempt := 1; attempt <= subtitleDownloadAttempts; attempt++ {
 		dlErr = s.direct.download(ctx, track.TrackURL, r.cookieFile, fullVTT)
@@ -112,7 +118,7 @@ func (s *subtitles) fetchFull(ctx context.Context, r subtitleRequest, track *Sub
 
 	s.logger.Warn("direct subtitle download failed, falling back to yt-dlp",
 		slog.String("video_id", r.videoID), slog.Any("error", dlErr))
-	fbErr := s.ytdlp.subtitles(ctx, r.url, track.SourceLang, base, r.cookieFile)
+	fbErr := s.fetchViaYTDLP(ctx, r, track.SourceLang, fullVTT, r.cookieFile)
 	if fbErr == nil {
 		return nil
 	}
@@ -123,27 +129,49 @@ func (s *subtitles) fetchFull(ctx context.Context, r subtitleRequest, track *Sub
 		if err := s.direct.download(ctx, track.TrackURL, "", fullVTT); err == nil {
 			return nil
 		}
-		if err := s.ytdlp.subtitles(ctx, r.url, track.SourceLang, base, ""); err == nil {
+		if err := s.fetchViaYTDLP(ctx, r, track.SourceLang, fullVTT, ""); err == nil {
 			return nil
 		}
 	}
 	return fmt.Errorf("failed to download subtitles: yt-dlp: %w; direct: %w", fbErr, dlErr)
 }
 
+func (s *subtitles) fetchViaYTDLP(ctx context.Context, r subtitleRequest, lang, fullVTT, cookieFile string) error {
+	tmpDir, err := os.MkdirTemp(r.dir, ".subs-*")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.RemoveAll(tmpDir) }()
+	base := filepath.Join(tmpDir, "subs")
+	if err := s.ytdlp.subtitles(ctx, r.url, lang, base, cookieFile); err != nil {
+		return err
+	}
+	// yt-dlp also succeeds when it wrote no subtitles; the caller reports the missing file.
+	if err := os.Rename(base+"."+lang+".vtt", fullVTT); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
 // youtubeTranslation fetches YouTube's own auto-translation of the source track (tlang) and trims it to the clip; yt-dlp cannot stand in, it returns untranslated subtitles.
 func (s *subtitles) youtubeTranslation(ctx context.Context, r subtitleRequest, track *SubtitleTrackResolution) (string, error) {
 	r.onTranslate(track.TargetLang + " → youtube")
-	fullVTT := filepath.Join(r.dir, "fullsubs_"+r.videoID+"."+track.SourceLang+"-"+track.TargetLang+".vtt")
+	// Auto-translate gets the bare language code, only Gemini gets the region.
+	tlang := normalizeLang(track.TargetLang)
+	fullVTT := filepath.Join(r.dir, "fullsubs_"+r.videoID+"."+track.SourceLang+"-"+tlang+".vtt")
+	unlock := lockSharedFile(fullVTT)
 	if _, err := os.Stat(fullVTT); err != nil {
-		trackURL := withTranslationLang(track.TrackURL, track.TargetLang)
+		trackURL := withTranslationLang(track.TrackURL, tlang)
 		derr := s.direct.download(ctx, trackURL, r.cookieFile, fullVTT)
 		if derr != nil && r.cookieFile != "" {
 			derr = s.direct.download(ctx, trackURL, "", fullVTT)
 		}
 		if derr != nil {
+			unlock()
 			return "", fmt.Errorf("youtube auto-translate: %w", derr)
 		}
 	}
+	unlock()
 	// Trim beside outPath and swap in only after validation, so a failure leaves the source subtitles intact.
 	tmpPath := r.outPath + ".yt.tmp"
 	defer func() { _ = os.Remove(tmpPath) }()
@@ -152,7 +180,6 @@ func (s *subtitles) youtubeTranslation(ctx context.Context, r subtitleRequest, t
 		return "", fmt.Errorf("youtube auto-translate: %w", err)
 	}
 	if cues == 0 || !translate.TextLooksTarget(vttTextLines(tmpPath), track.TargetLang) {
-		_ = os.Remove(fullVTT)
 		return "", fmt.Errorf("youtube auto-translate returned no %s text", track.TargetLang)
 	}
 	if err := os.Rename(tmpPath, r.outPath); err != nil {
@@ -205,7 +232,7 @@ func (s *subtitles) translateFile(ctx context.Context, cfg translate.Config, vtt
 // SubtitleTrackResolution contains the selected source track URL and whether it needs translation.
 type SubtitleTrackResolution struct {
 	TrackURL   string
-	SourceLang string
+	SourceLang string // exact track key, e.g. "zh-TW"
 	TargetLang string // translation target, "" if direct
 	FinalLang  string
 }
@@ -216,32 +243,35 @@ func ResolveSubtitleTrack(meta *SourceMeta, requested string, sourcePref []strin
 	if meta == nil || len(meta.Subtitles) == 0 {
 		return nil, errNoSubtitles
 	}
-	target := normalizeLang(requested)
+	target := strings.TrimSpace(requested)
+	if target == "" {
+		target = "en"
+	}
+	isRU := normalizeLang(target) == "ru"
 
 	// Manual ru tracks are often YouTube machine translations, so LLM mode skips them unless allowDirectRU is true.
-	if target != "ru" || allowDirectRU {
+	if !isRU || allowDirectRU {
 		if key := findTrack(meta.Subtitles, target); key != "" {
 			return &SubtitleTrackResolution{
 				TrackURL:   meta.Subtitles[key][0].URL,
-				SourceLang: target,
-				FinalLang:  target,
+				SourceLang: key,
+				FinalLang:  key,
 			}, nil
 		}
 	}
 
 	var pref []string
-	if target == "ru" {
+	if isRU {
 		pref = sourcePref
 	}
-	src := pickSourceLang(meta, target, pref)
-	key := findTrack(meta.Subtitles, src)
+	key := pickSourceLang(meta, target, pref)
 	if key == "" {
 		return nil, errNoSubtitles
 	}
 
 	return &SubtitleTrackResolution{
 		TrackURL:   meta.Subtitles[key][0].URL,
-		SourceLang: src,
+		SourceLang: key,
 		TargetLang: target,
 		FinalLang:  target,
 	}, nil
@@ -255,52 +285,87 @@ func normalizeLang(lang string) string {
 	return strings.ToLower(strings.SplitN(l, "-", 2)[0])
 }
 
-// findTrack matches an exact language key or a regional variant ("en-US" satisfies "en").
-func findTrack(subs map[string][]SubtitleTrack, lang string) string {
-	if v, ok := subs[lang]; ok && len(v) > 0 && v[0].URL != "" {
-		return lang
-	}
-	keys := make([]string, 0, len(subs))
-	for k := range subs {
-		keys = append(keys, k)
+func usableTracks(subs map[string][]SubtitleTrack) []string {
+	var keys []string
+	for k, v := range subs {
+		if len(v) > 0 && v[0].URL != "" {
+			keys = append(keys, k)
+		}
 	}
 	sort.Strings(keys)
-	prefix := lang + "-"
+	return keys
+}
+
+func findTrack(subs map[string][]SubtitleTrack, lang string) string {
+	keys := usableTracks(subs)
+	base := normalizeLang(lang)
+	for _, want := range []string{strings.TrimSpace(lang), base} {
+		for _, k := range keys {
+			if strings.EqualFold(k, want) {
+				return k
+			}
+		}
+	}
 	for _, k := range keys {
-		v, ok := subs[k]
-		if ok && strings.HasPrefix(strings.ToLower(k), prefix) && len(v) > 0 && v[0].URL != "" {
+		if strings.HasPrefix(strings.ToLower(k), base+"-") {
 			return k
 		}
 	}
 	return ""
 }
 
-// pickSourceLang walks pref list, then the video's own language, then domain defaults.
 func pickSourceLang(meta *SourceMeta, target string, pref []string) string {
-	var cands []string
-	for _, l := range pref {
-		cands = append(cands, normalizeLang(l))
-	}
-	if meta != nil && meta.Language != "" {
-		cands = append(cands, strings.ToLower(strings.SplitN(meta.Language, "-", 2)[0]))
+	cands := slices.Clone(pref)
+	if meta.Language != "" {
+		cands = append(cands, meta.Language)
 	}
 	cands = append(cands, "ko", "ja", "en")
 
+	targetBase := normalizeLang(target)
 	for _, l := range cands {
-		if l != target && findTrack(meta.Subtitles, l) != "" {
-			return l
-		}
-	}
-	keys := make([]string, 0, len(meta.Subtitles))
-	for k := range meta.Subtitles {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	for _, k := range keys {
-		if strings.Contains(k, " ") {
+		if normalizeLang(l) == targetBase {
 			continue
 		}
-		return normalizeLang(k)
+		if key := findTrack(meta.Subtitles, l); key != "" {
+			return key
+		}
+	}
+	for _, k := range usableTracks(meta.Subtitles) {
+		if !strings.Contains(k, " ") && normalizeLang(k) != targetBase {
+			return k
+		}
 	}
 	return ""
+}
+
+var sharedFileLocks = struct {
+	mu sync.Mutex
+	m  map[string]*sharedRefLock
+}{m: map[string]*sharedRefLock{}}
+
+type sharedRefLock struct {
+	mu   sync.Mutex
+	refs int
+}
+
+func lockSharedFile(path string) func() {
+	sharedFileLocks.mu.Lock()
+	entry := sharedFileLocks.m[path]
+	if entry == nil {
+		entry = &sharedRefLock{}
+		sharedFileLocks.m[path] = entry
+	}
+	entry.refs++
+	sharedFileLocks.mu.Unlock()
+
+	entry.mu.Lock()
+	return func() {
+		entry.mu.Unlock()
+		sharedFileLocks.mu.Lock()
+		entry.refs--
+		if entry.refs == 0 {
+			delete(sharedFileLocks.m, path)
+		}
+		sharedFileLocks.mu.Unlock()
+	}
 }

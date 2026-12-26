@@ -1,10 +1,19 @@
-import { $, $$, el, api } from './api.js';
-import { initArtists, loadArtists, setArtistSelectCallback, setReleaseCounts } from './artists.js';
-import { initReleases, loadReleases, filterByArtist, setReleasesLoadedCallback } from './releases.js';
+import { $, $$, el, api, bindRovingTabs, initToasts } from './api.js';
+import { initArtists, loadArtists, setArtistSelectCallback, setArtistsChangedCallback, setReleaseCounts } from './artists.js';
+import { initReleases, loadReleases, filterByArtist, setReleasesLoadedCallback, computeReleaseCounts } from './releases.js';
 import { initSchedule, renderSchedule } from './schedule.js';
-import { initCookies, loadCookies } from './cookies.js';
-import { initSettings, loadConfig, openSection } from './settings.js';
+import { initCookies, loadCookies, setCookiesChangedCallback } from './cookies.js';
+import { initSettings, loadConfig, openSection, setKeyRejectedHandlers } from './settings.js';
 import { initPalette, setPaletteTabCallback } from './palette.js';
+
+let keyRejected = false;
+let lastWarnings = [];
+let statsController = null;
+
+function setKeyRejected(val) {
+  keyRejected = !!val;
+  renderWarnings(lastWarnings);
+}
 
 export function switchTab(tabName) {
   $$('nav[role=tablist] button').forEach((b) => {
@@ -14,20 +23,16 @@ export function switchTab(tabName) {
   });
 
   $$('main section[role=tabpanel]').forEach((s) => {
-    s.classList.toggle('active', s.id === `tab-${tabName}`);
+    s.hidden = s.id !== `tab-${tabName}`;
   });
 
   if (tabName === 'schedule') renderSchedule();
   if (tabName === 'cookies') loadCookies();
   if (tabName === 'settings') loadConfig();
   if (tabName === 'artists') loadArtists();
-  // loadReleases refreshes stats through its loaded callback.
   if (tabName === 'releases') loadReleases();
   else updateStats();
 }
-
-// Gemini rejecting the key takes a network round trip, so it is checked once per page load.
-let keyRejected = false;
 
 async function checkGeminiKey() {
   try {
@@ -38,11 +43,14 @@ async function checkGeminiKey() {
 }
 
 function renderWarnings(warnings) {
+  lastWarnings = warnings || [];
   const box = $('#stats-warnings');
   const dot = $('#system-stats .status-dot');
   if (!box) return;
   box.textContent = '';
-  const all = keyRejected ? [...warnings, { text: 'Gemini rejects the API key', tab: 'settings/translation' }] : warnings;
+  const all = keyRejected
+    ? [...lastWarnings, { text: 'Gemini rejects the API key', tab: 'settings/translation' }]
+    : lastWarnings;
   all.forEach((w) => {
     const [tab, section] = w.tab.split('/');
     const b = el('button', { type: 'button', class: 'warn-pill', title: `Open ${w.tab}` }, w.text);
@@ -58,13 +66,17 @@ function renderWarnings(warnings) {
 async function updateStats() {
   const statsEl = $('#stats-summary');
   if (!statsEl) return;
+  statsController?.abort();
+  const controller = new AbortController();
+  statsController = controller;
   try {
-    const stats = await api('GET', '/api/stats');
+    const stats = await api('GET', '/api/stats', undefined, { signal: controller.signal });
     if (stats) {
       statsEl.textContent = `${stats.artists} artists (${stats.active_artists} active) · ${stats.releases} releases · ${stats.storage_formatted || '0 B'} stored`;
       renderWarnings(stats.warnings || []);
     }
   } catch (err) {
+    if (err.name === 'AbortError') return;
     statsEl.textContent = 'Server unreachable';
     $('#system-stats .status-dot')?.classList.add('warn');
   }
@@ -75,46 +87,47 @@ function initNavigation() {
     btn.addEventListener('click', () => switchTab(btn.dataset.tab));
   });
 
-  // Roving focus per the ARIA tabs pattern: arrows/Home/End move and activate.
-  $('nav[role=tablist]')?.addEventListener('keydown', (e) => {
-    const tabs = [...$$('nav[role=tablist] button')];
-    const i = tabs.indexOf(document.activeElement);
-    if (i < 0) return;
-    const next = { ArrowRight: (i + 1) % tabs.length, ArrowLeft: (i - 1 + tabs.length) % tabs.length, Home: 0, End: tabs.length - 1 }[e.key];
-    if (next === undefined) return;
-    e.preventDefault();
-    tabs[next].focus();
-    switchTab(tabs[next].dataset.tab);
-  });
+  bindRovingTabs($('nav[role=tablist]'), (tab) => switchTab(tab.dataset.tab));
 
-  // Cross-tab navigation from Artists -> Releases
   setArtistSelectCallback((artistName) => {
     switchTab('releases');
     filterByArtist(artistName);
   });
 
-  // Share release counts with artists tab and schedule
   setReleasesLoadedCallback((counts) => {
     setReleaseCounts(counts);
     renderSchedule();
     updateStats();
   });
 
-  // Palette tab switch
-  setPaletteTabCallback((tabName) => {
-    switchTab(tabName);
+  setArtistsChangedCallback(({ reloadReleases = false } = {}) => {
+    if (reloadReleases) {
+      loadReleases();
+    } else {
+      renderSchedule();
+      updateStats();
+    }
   });
+
+  setCookiesChangedCallback(() => updateStats());
+  setKeyRejectedHandlers(() => keyRejected, setKeyRejected);
+  setPaletteTabCallback((tabName) => switchTab(tabName));
 }
 
 function initHotkeys() {
   window.addEventListener('keydown', (e) => {
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+
     const activeEl = document.activeElement;
-    const isEditing =
-      activeEl &&
-      (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA' || activeEl.isContentEditable);
+    const isEditing = activeEl && (
+      activeEl.tagName === 'INPUT' ||
+      activeEl.tagName === 'TEXTAREA' ||
+      activeEl.tagName === 'SELECT' ||
+      activeEl.isContentEditable
+    );
 
     if (e.key === 'Escape') {
-      if (isEditing) {
+      if (isEditing && !activeEl.closest('dialog')) {
         activeEl.blur();
       }
       return;
@@ -122,10 +135,9 @@ function initHotkeys() {
 
     if (isEditing) return;
 
-    // Focus search on `/`
     if (e.key === '/') {
-      const activePanel = $('section[role=tabpanel].active');
-      const searchInput = activePanel?.querySelector('input[type=text]');
+      const activePanel = $('section[role=tabpanel]:not([hidden])');
+      const searchInput = activePanel?.querySelector('input[type=search], input[type=text]');
       if (searchInput) {
         e.preventDefault();
         searchInput.focus();
@@ -134,7 +146,6 @@ function initHotkeys() {
       return;
     }
 
-    // Number keys 1-5 to switch tabs
     const tabs = ['schedule', 'releases', 'artists', 'cookies', 'settings'];
     const num = parseInt(e.key, 10);
     if (num >= 1 && num <= tabs.length) {
@@ -145,6 +156,7 @@ function initHotkeys() {
 }
 
 document.addEventListener('DOMContentLoaded', async () => {
+  initToasts();
   initNavigation();
   initHotkeys();
   initPalette();
@@ -154,9 +166,8 @@ document.addEventListener('DOMContentLoaded', async () => {
   initCookies();
   initSettings();
 
-  // Schedule needs artists for gender badges and the gender filter.
-  await Promise.all([loadReleases(), loadArtists()]);
+  await Promise.all([loadReleases({ silent: true }), loadArtists(), checkGeminiKey()]);
+  setReleaseCounts(computeReleaseCounts());
   renderSchedule();
-  await checkGeminiKey();
   updateStats();
 });

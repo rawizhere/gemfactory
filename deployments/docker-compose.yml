@@ -35,10 +35,13 @@ services:
       # Application settings
       WEB_PORT: 9090
       LOG_LEVEL: ${LOG_LEVEL:-info}
+      TZ: ${TIMEZONE:-Europe/Moscow}
       # PO token provider for yt-dlp
       BGUTIL_POT_URL: http://bgutil-pot:4416
+    init: true
+    stop_grace_period: 30s
     ports:
-      - "9090:9090"
+      - "127.0.0.1:9090:9090"
     volumes:
       # Persist downloaded clips + cache markers across restarts
       - app_data:/app/data

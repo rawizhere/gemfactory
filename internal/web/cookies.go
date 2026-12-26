@@ -1,17 +1,79 @@
 package web
 
 import (
-	"encoding/json"
 	"errors"
 	"net/http"
 	"regexp"
 	"strings"
 	"time"
 
+	"golang.org/x/net/publicsuffix"
+
 	"gemfactory/internal/downloader"
 )
 
 var domainRe = regexp.MustCompile(`^[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?(\.[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?)+$`)
+
+const netscapeHeader = "# Netscape HTTP Cookie File"
+
+var siteBundle = map[string]string{
+	"youtube.com":      "youtube.com",
+	"youtu.be":         "youtube.com",
+	"google.com":       "youtube.com",
+	"googlevideo.com":  "youtube.com",
+	"ytimg.com":        "youtube.com",
+	"gstatic.com":      "youtube.com",
+	"x.com":            "x.com",
+	"twitter.com":      "x.com",
+	"t.co":             "x.com",
+	"twimg.com":        "x.com",
+	"instagram.com":    "instagram.com",
+	"cdninstagram.com": "instagram.com",
+	"fbcdn.net":        "instagram.com",
+	"tiktok.com":       "tiktok.com",
+	"tiktokv.com":      "tiktok.com",
+	"tiktokcdn.com":    "tiktok.com",
+	"musical.ly":       "tiktok.com",
+}
+
+func effectiveDomain(raw string) string {
+	d := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(raw)), ".")
+	if !validDomain(d) {
+		return ""
+	}
+	etld, err := publicsuffix.EffectiveTLDPlusOne(d)
+	if err != nil || !validDomain(etld) {
+		return ""
+	}
+	return etld
+}
+
+func bundleDomain(etld string) string {
+	if target, ok := siteBundle[etld]; ok {
+		return target
+	}
+	return etld
+}
+
+func partitionCookies(content string) (domains []string, bundles map[string]string) {
+	linesByBundle := map[string][]string{}
+	for _, line := range downloader.SplitNetscape(content) {
+		etld := effectiveDomain(line.Fields[0])
+		if etld == "" {
+			continue
+		}
+		key := bundleDomain(etld)
+		if _, exists := linesByBundle[key]; !exists {
+			domains = append(domains, key)
+		}
+		linesByBundle[key] = append(linesByBundle[key], line.Raw)
+	}
+	bundles = make(map[string]string, len(linesByBundle))
+	for key, lines := range linesByBundle {
+		bundles[key] = netscapeHeader + "\n" + strings.Join(lines, "\n") + "\n"
+	}
+	return domains, bundles
+}
 
 func (s *Server) listCookies(w http.ResponseWriter, r *http.Request) {
 	cookies, err := s.Cookies.GetAll(r.Context())
@@ -52,35 +114,34 @@ func (s *Server) listCookies(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 
-	writeJSON(w, out)
+	writeJSON(w, http.StatusOK, out)
 }
 
-// cookieHealth summarizes a Netscape cookie file: expired, expiring_soon (within a week), valid, session or empty,
-// with the days left until the relevant expiry.
 func cookieHealth(content string, now time.Time) (count int, health string, days int) {
-	cookies := downloader.ParseNetscapeCookies(content)
+	entries := downloader.SplitNetscape(content)
 	var minExp, maxExp time.Time
-	for _, c := range cookies {
-		if c.Expires.IsZero() {
+	for _, c := range entries {
+		exp, err := c.Expires()
+		if err != nil || exp.IsZero() {
 			continue
 		}
-		if minExp.IsZero() || c.Expires.Before(minExp) {
-			minExp = c.Expires
+		if minExp.IsZero() || exp.Before(minExp) {
+			minExp = exp
 		}
-		if c.Expires.After(maxExp) {
-			maxExp = c.Expires
+		if exp.After(maxExp) {
+			maxExp = exp
 		}
 	}
 	daysUntil := func(t time.Time) int { return int(t.Sub(now).Hours() / 24) }
 	switch {
 	case !maxExp.IsZero() && maxExp.Before(now):
-		return len(cookies), "expired", daysUntil(maxExp)
+		return len(entries), "expired", daysUntil(maxExp)
 	case !minExp.IsZero() && minExp.Before(now.Add(7*24*time.Hour)):
-		return len(cookies), "expiring_soon", daysUntil(minExp)
+		return len(entries), "expiring_soon", daysUntil(minExp)
 	case !maxExp.IsZero():
-		return len(cookies), "valid", daysUntil(maxExp)
-	case len(cookies) > 0:
-		return len(cookies), "session", 0
+		return len(entries), "valid", daysUntil(maxExp)
+	case len(entries) > 0:
+		return len(entries), "session", 0
 	}
 	return 0, "empty", 0
 }
@@ -91,11 +152,10 @@ func (s *Server) upsertCookie(w http.ResponseWriter, r *http.Request) {
 		domain = ""
 	}
 
-	var req struct {
+	req, ok := decodeJSON[struct {
 		Content string `json:"content"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, "invalid request body", http.StatusBadRequest)
+	}](w, r)
+	if !ok {
 		return
 	}
 	content := strings.TrimSpace(req.Content)
@@ -121,18 +181,18 @@ func (s *Server) upsertCookie(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	domains := DetectDomains(content)
+	domains, bundles := partitionCookies(content)
 	if len(domains) == 0 {
 		http.Error(w, "could not detect any domain in cookies content", http.StatusBadRequest)
 		return
 	}
 	for _, d := range domains {
-		if err := s.Cookies.Upsert(r.Context(), d, content); err != nil {
+		if err := s.Cookies.Upsert(r.Context(), d, bundles[d]); err != nil {
 			s.fail(w, err)
 			return
 		}
 	}
-	writeJSON(w, map[string][]string{"domains": domains})
+	writeJSON(w, http.StatusOK, map[string][]string{"domains": domains})
 }
 
 func validateNetscape(content string) error {
@@ -145,24 +205,8 @@ func validateNetscape(content string) error {
 }
 
 func DetectDomains(content string) []string {
-	seen := map[string]bool{}
-	var out []string
-	for _, c := range downloader.ParseNetscapeCookies(content) {
-		d := strings.TrimPrefix(strings.ToLower(c.Domain), ".")
-		if d == "" {
-			continue
-		}
-		labels := strings.Split(d, ".")
-		if len(labels) > 2 {
-			d = strings.Join(labels[len(labels)-2:], ".")
-		}
-		if !validDomain(d) || seen[d] {
-			continue
-		}
-		seen[d] = true
-		out = append(out, d)
-	}
-	return out
+	domains, _ := partitionCookies(content)
+	return domains
 }
 
 func (s *Server) deleteCookie(w http.ResponseWriter, r *http.Request) {
@@ -176,7 +220,7 @@ func (s *Server) deleteCookie(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, err)
 		return
 	}
-	writeJSON(w, map[string]int{"deleted": n})
+	writeJSON(w, http.StatusOK, map[string]int{"deleted": n})
 }
 
 func validDomain(domain string) bool {

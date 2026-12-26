@@ -3,6 +3,7 @@ package middleware
 import (
 	"fmt"
 	"maps"
+	"strings"
 	"sync"
 	"time"
 
@@ -17,16 +18,12 @@ import (
 type Debouncer struct {
 	mu          sync.Mutex
 	lastProcess map[string]time.Time
+	lastSweep   time.Time
 	interval    time.Duration
-	logger      *slog.Logger
 }
 
-func NewDebouncer(interval time.Duration, logger *slog.Logger) *Debouncer {
-	return &Debouncer{
-		lastProcess: map[string]time.Time{},
-		interval:    interval,
-		logger:      logger,
-	}
+func NewDebouncer(interval time.Duration) *Debouncer {
+	return &Debouncer{lastProcess: map[string]time.Time{}, interval: interval}
 }
 
 func (d *Debouncer) ShouldProcess(userID int64, action string) bool {
@@ -35,39 +32,40 @@ func (d *Debouncer) ShouldProcess(userID int64, action string) bool {
 
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	// Entries past the interval can never debounce again, so they are dropped on every call.
-	maps.DeleteFunc(d.lastProcess, func(_ string, t time.Time) bool { return now.Sub(t) >= d.interval })
-	if _, exists := d.lastProcess[key]; exists {
+	if last, ok := d.lastProcess[key]; ok && now.Sub(last) < d.interval {
 		return false
+	}
+	if now.Sub(d.lastSweep) >= d.interval {
+		maps.DeleteFunc(d.lastProcess, func(_ string, t time.Time) bool { return now.Sub(t) >= d.interval })
+		d.lastSweep = now
 	}
 	d.lastProcess[key] = now
 	return true
 }
 
-// Debounce drops duplicate commands and repeated callback queries within the debounce interval.
+func debounceKey(update telego.Update) (userID int64, key string) {
+	switch m, q := update.Message, update.CallbackQuery; {
+	case m != nil && m.From != nil && telegram.MessageCommand(m) != "":
+		replyTo := 0
+		if m.ReplyToMessage != nil {
+			replyTo = m.ReplyToMessage.MessageID
+		}
+		return m.From.ID, fmt.Sprintf("msg:%d:%d:%s", m.Chat.ID, replyTo, strings.Join(strings.Fields(m.Text), " "))
+	case q != nil && q.Message != nil:
+		return q.From.ID, fmt.Sprintf("cb:%d:%d:%s", q.Message.GetChat().ID, q.Message.GetMessageID(), q.Data)
+	case q != nil:
+		return q.From.ID, "cb:" + q.Data
+	}
+	return 0, ""
+}
+
+// Debounce drops a command or button press repeated on the same target within the debounce interval.
 func Debounce(debouncer *Debouncer, logger *slog.Logger) th.Handler {
 	return func(ctx *th.Context, update telego.Update) error {
-		switch {
-		case update.Message != nil && update.Message.From != nil:
-			userID := update.Message.From.ID
-			command := telegram.MessageCommand(update.Message)
-			if command != "" && !debouncer.ShouldProcess(userID, "msg:"+command) {
-				logDebounced(logger, userID, "msg:"+command, command)
-				return nil
-			}
-		case update.CallbackQuery != nil:
-			if !debouncer.ShouldProcess(update.CallbackQuery.From.ID, "cb:"+update.CallbackQuery.Data) {
-				logDebounced(logger, update.CallbackQuery.From.ID, "cb:"+update.CallbackQuery.Data, update.CallbackQuery.Data)
-				return nil
-			}
+		if userID, key := debounceKey(update); key != "" && !debouncer.ShouldProcess(userID, key) {
+			logger.Debug("Update debounced", slog.Int64("user_id", userID), slog.String("key", key))
+			return nil
 		}
 		return ctx.Next(update)
 	}
-}
-
-func logDebounced(logger *slog.Logger, userID int64, key, action string) {
-	logger.Debug("Update debounced",
-		slog.Int64("user_id", userID),
-		slog.String("key", key),
-		slog.String("action", action))
 }

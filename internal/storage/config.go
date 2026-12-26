@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"gemfactory/internal/model"
+	"maps"
+	"slices"
 
 	"github.com/uptrace/bun"
 )
@@ -31,20 +33,27 @@ func (r *ConfigRepository) GetAll(ctx context.Context) ([]model.Config, error) {
 	return configs, nil
 }
 
-func (r *ConfigRepository) Set(ctx context.Context, key, value string) error {
-	config := &model.Config{
-		Key:   key,
-		Value: value,
+// SetMany stores all values or, on error, none of them.
+func (r *ConfigRepository) SetMany(ctx context.Context, values map[string]string) error {
+	if len(values) == 0 {
+		return nil
+	}
+	configs := make([]model.Config, 0, len(values))
+	for _, key := range slices.Sorted(maps.Keys(values)) {
+		configs = append(configs, model.Config{Key: key, Value: values[key]})
 	}
 
-	_, err := r.db.NewInsert().
-		Model(config).
-		On("CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()").
-		Exec(ctx)
-
+	err := r.db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+		_, err := tx.NewInsert().
+			Model(&configs).
+			On("CONFLICT (key) DO UPDATE").
+			Set("value = EXCLUDED.value").
+			Set("updated_at = CURRENT_TIMESTAMP").
+			Exec(ctx)
+		return err
+	})
 	if err != nil {
 		return fmt.Errorf("failed to set config: %w", err)
 	}
-
 	return nil
 }

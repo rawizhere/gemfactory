@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"strings"
 
-	"gemfactory/internal/format"
+	"context"
 )
 
 type userError string
@@ -79,5 +79,18 @@ func userMessage(err error) string {
 	if known, ok := errors.AsType[userError](err); ok {
 		return known.Error()
 	}
-	return "Error: " + format.Truncate(strings.TrimSpace(err.Error()), 300, "...")
+	switch {
+	case errors.Is(err, context.Canceled):
+		return "Download cancelled."
+	case errors.Is(err, context.DeadlineExceeded):
+		return "Download timed out. Try again later."
+	case errors.Is(err, errIncompleteStream):
+		return "The video download was incomplete. Try again later."
+	}
+	return "Media processing failed. Try again later or choose a shorter interval."
+}
+
+func permanent(err error) bool {
+	known, ok := errors.AsType[userError](err)
+	return ok && known != errVideoServerDown && known != errSubsNotServed
 }

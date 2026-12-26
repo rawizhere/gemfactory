@@ -4,13 +4,11 @@ import (
 	"testing"
 	"time"
 
-	"log/slog"
-
 	"github.com/stretchr/testify/require"
 )
 
 func TestDebouncerShouldProcess(t *testing.T) {
-	d := NewDebouncer(50*time.Millisecond, slog.New(slog.DiscardHandler))
+	d := NewDebouncer(50 * time.Millisecond)
 
 	require.True(t, d.ShouldProcess(1, "msg:month"), "first call must pass")
 	require.False(t, d.ShouldProcess(1, "msg:month"), "repeated call within interval must be dropped")
@@ -22,7 +20,7 @@ func TestDebouncerShouldProcess(t *testing.T) {
 }
 
 func TestDebouncerEntriesExpire(t *testing.T) {
-	d := NewDebouncer(10*time.Millisecond, slog.New(slog.DiscardHandler))
+	d := NewDebouncer(10 * time.Millisecond)
 	d.ShouldProcess(1, "a")
 	d.ShouldProcess(2, "b")
 

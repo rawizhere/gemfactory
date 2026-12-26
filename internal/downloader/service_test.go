@@ -104,8 +104,11 @@ func TestUserMessage(t *testing.T) {
 	}
 
 	require.Equal(t, string(errNoSubtitles), userMessage(fmt.Errorf("subtitles unavailable (en): %w", errNoSubtitles)))
-	require.Equal(t, "Error: "+strings.Repeat("x", 300)+"...", userMessage(errors.New(strings.Repeat("x", 500))))
-	require.Equal(t, "Error: gemini: Too Many Requests", userMessage(errors.New("gemini: Too Many Requests")))
+	require.Equal(t, "Download cancelled.", userMessage(context.Canceled))
+	require.Equal(t, "Download timed out. Try again later.", userMessage(context.DeadlineExceeded))
+	require.Equal(t, "The video download was incomplete. Try again later.", userMessage(errIncompleteStream))
+	require.Equal(t, "Media processing failed. Try again later or choose a shorter interval.", userMessage(errors.New(strings.Repeat("x", 500))))
+	require.Equal(t, "Media processing failed. Try again later or choose a shorter interval.", userMessage(errors.New("gemini: Too Many Requests")))
 }
 
 func TestGetEncodeOptions(t *testing.T) {

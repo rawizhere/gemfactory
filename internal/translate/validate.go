@@ -5,20 +5,17 @@ import (
 	"regexp"
 	"strings"
 	"unicode"
-
-	"gemfactory/internal/format"
 )
 
 // checkTarget fails when more than a quarter of the lines stayed out of targetLang (refusals, untranslated output).
 func checkTarget(src, res []string, targetLang string) error {
-	total, bad, samples := scoreValidation(src, res, targetLang)
+	total, bad, _ := scoreValidation(src, res, targetLang)
 	if total > 0 && bad*4 <= total {
 		return nil
 	}
-	return fmt.Errorf("output failed %s language validation: %d of %d lines rejected: %s", targetLang, bad, total, strings.Join(samples, "; "))
+	return fmt.Errorf("output failed %s language validation: %d of %d lines rejected", targetLang, bad, total)
 }
 
-// scoreValidation counts lines failing language validation and samples bad pairs for the error message.
 func scoreValidation(src, res []string, targetLang string) (total, bad int, samples []string) {
 	const maxRejectedSamples = 5
 	for i, out := range res {
@@ -31,8 +28,7 @@ func scoreValidation(src, res []string, targetLang string) (total, bad int, samp
 		}
 		bad++
 		if len(samples) < maxRejectedSamples {
-			samples = append(samples,
-				fmt.Sprintf("%d| %s -> %s", i+1, truncate(strings.TrimSpace(srcLine), 80), truncate(strings.TrimSpace(out), 120)))
+			samples = append(samples, fmt.Sprintf("%d", i+1))
 		}
 	}
 	return len(res), bad, samples
@@ -43,7 +39,6 @@ func TextLooksTarget(lines []string, targetLang string) bool {
 	return checkTarget(make([]string, len(lines)), lines, targetLang) == nil
 }
 
-// linePassesTarget checks one cue against target-language rules: Cyrillic for ru, no passthrough of the source line, no dropped lines.
 func linePassesTarget(srcLine, line, targetLang string) bool {
 	srcLine = speakerTagRe.ReplaceAllString(strings.TrimSpace(srcLine), "")
 	body := speakerTagRe.ReplaceAllString(strings.TrimSpace(line), "")
@@ -54,25 +49,33 @@ func linePassesTarget(srcLine, line, targetLang string) bool {
 	if contextOnlyCaption(body) || keptNameLine(srcLine, body) {
 		return true
 	}
-
-	if targetLang == "ru" {
-		cyr := 0
-		for _, r := range body {
-			if unicode.Is(unicode.Cyrillic, r) {
-				cyr++
-			}
-		}
-		return cyr > 0 && !looksLikePassthrough(srcLine, body)
+	if looksLikePassthrough(srcLine, body) {
+		return false
 	}
 
-	lat := false
-	for _, r := range body {
-		if r < 128 && unicode.IsLetter(r) {
-			lat = true
-			break
-		}
+	return hasTargetScript(body, strings.ToLower(strings.TrimSpace(strings.SplitN(targetLang, "-", 2)[0])))
+}
+
+func hasTargetScript(body, lang string) bool {
+	has := func(check func(rune) bool) bool {
+		return strings.ContainsFunc(body, check)
 	}
-	return lat && !looksLikePassthrough(srcLine, body)
+	switch lang {
+	case "ru", "uk", "bg", "sr", "mk", "be":
+		return has(func(r rune) bool { return unicode.Is(unicode.Cyrillic, r) })
+	case "ko":
+		return has(func(r rune) bool { return unicode.Is(unicode.Hangul, r) })
+	case "ja":
+		return has(func(r rune) bool {
+			return unicode.Is(unicode.Hiragana, r) || unicode.Is(unicode.Katakana, r) || unicode.Is(unicode.Han, r)
+		})
+	case "zh":
+		return has(func(r rune) bool { return unicode.Is(unicode.Han, r) })
+	case "en", "es", "fr", "de", "it", "pt", "pl", "tr", "vi", "id", "ms", "nl", "sv", "no", "da", "fi", "cs", "ro":
+		return has(func(r rune) bool { return unicode.Is(unicode.Latin, r) })
+	default:
+		return strings.ContainsFunc(body, unicode.IsLetter)
+	}
 }
 
 // contextOnlyCaption passes sound-effect and description cues like "[신기]" or "Wow!" that translation cannot improve.
@@ -188,7 +191,3 @@ func preserveSpeakerTags(original, translated []string) []string {
 var speakerTagRe = regexp.MustCompile(`^(\[[^\]]+\]|\([^\)]+\)|[A-Za-z0-9_가-힣]+:)\s*`)
 var bracketGroupRe = regexp.MustCompile(`\[[^]]*\]`)
 var interjectionRe = regexp.MustCompile(`^[-–—!?.\s]*[A-Za-z]{1,5}[-–—!?.\s]*$`)
-
-func truncate(s string, n int) string {
-	return format.Truncate(s, n, "...(truncated)")
-}

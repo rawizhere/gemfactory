@@ -3,7 +3,9 @@ package notify
 
 import (
 	"context"
-	"strconv"
+	"errors"
+	"fmt"
+	"html"
 
 	"gemfactory/internal/settings"
 	"gemfactory/internal/telegram"
@@ -11,37 +13,47 @@ import (
 	"log/slog"
 )
 
+// ErrAdminUnknown means the admin has not written to the bot yet, so there is no chat to send to.
+var ErrAdminUnknown = errors.New("admin chat is unknown")
+
 // AdminNotifier sends messages to the stored admin chat.
 type AdminNotifier struct {
-	settings *settings.Provider
-	tg       *telegram.Client
-	logger   *slog.Logger
+	settings      *settings.Provider
+	adminUsername string
+	tg            *telegram.Client
+	logger        *slog.Logger
 }
 
-func NewAdminNotifier(p *settings.Provider, tg *telegram.Client, logger *slog.Logger) *AdminNotifier {
+func NewAdminNotifier(p *settings.Provider, adminUsername string, tg *telegram.Client, logger *slog.Logger) *AdminNotifier {
 	return &AdminNotifier{
-		settings: p,
-		tg:       tg,
-		logger:   logger,
+		settings:      p,
+		adminUsername: adminUsername,
+		tg:            tg,
+		logger:        logger,
 	}
 }
 
-// Send delivers text to the admin chat; it skips until the admin writes to the bot once.
+// Send is SendErr for callers that only want failures logged.
 func (n *AdminNotifier) Send(ctx context.Context, text string) {
-	if n == nil || n.tg == nil {
+	if n == nil {
 		return
 	}
-	value := n.settings.Value(ctx, settings.AdminChatID)
-	if value == "" {
-		n.logger.Debug("Admin chat id unknown, notification skipped")
-		return
-	}
-	chatID, err := strconv.ParseInt(value, 10, 64)
-	if err != nil {
-		n.logger.Warn("Invalid stored admin chat id", slog.String("value", value))
-		return
-	}
-	if err := n.tg.SendMessage(ctx, chatID, text); err != nil {
+	if err := n.SendErr(ctx, text); err != nil {
 		n.logger.Warn("Failed to send admin notification", slog.Any("error", err))
 	}
+}
+
+// SendErr delivers plain text to the chat stored for the configured admin username.
+func (n *AdminNotifier) SendErr(ctx context.Context, text string) error {
+	if n == nil || n.tg == nil {
+		return errors.New("admin notifier is not configured")
+	}
+	chatID, err := n.settings.AdminIDWithStatus(ctx, n.adminUsername)
+	if err != nil {
+		return fmt.Errorf("read admin chat: %w", err)
+	}
+	if chatID == 0 {
+		return ErrAdminUnknown
+	}
+	return n.tg.SendMessage(ctx, chatID, html.EscapeString(text))
 }

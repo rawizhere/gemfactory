@@ -20,7 +20,6 @@ import (
 	"os"
 	"os/exec"
 	"strings"
-	"sync"
 	"time"
 
 	"log/slog"
@@ -34,10 +33,11 @@ type Bot struct {
 	web            *web.Server
 	router         *Router
 	releaseChecker *worker.ReleaseChecker
-	wg             sync.WaitGroup
-	ctx            context.Context
-	cancel         context.CancelFunc
+	downloads      *downloader.Service
+	tasks          *tasks
 }
+
+const shutdownTimeout = 15 * time.Second
 
 func NewBot(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*Bot, error) {
 	if cfg == nil {
@@ -65,34 +65,28 @@ func NewBot(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*Bot,
 	artistRepo := storage.NewArtistRepository(db.GetDB())
 	releaseRepo := storage.NewReleaseRepository(db.GetDB())
 	services := service.NewServices(artistRepo, releaseRepo, provider, logger)
+	services.Release.SetLocation(cfg.Location())
 	tgClient, err := telegram.NewClient(cfg.BotToken, logger)
 	if err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("failed to create telegram client: %w", err)
 	}
 
-	keyboardManager := keyboard.NewManager(tgClient, cfg, logger)
+	keyboardManager := keyboard.NewManager(tgClient, cfg)
 
-	botCtx, botCancel := context.WithCancel(ctx)
-
-	// yt-dlp downloader: resolve binary, start nightly update loop.
 	cookieRepo := storage.NewCookieRepository(db.GetDB())
 	downloaderSvc := downloader.NewService(cookieRepo, provider, cfg.AppDataDir, logger)
-	if err := downloader.EnsureYTDLP(); err != nil {
-		logger.Warn("yt-dlp unavailable at startup; downloads disabled until next restart", slog.Any("error", err))
-	} else {
-		downloader.StartYTDLPUpdateLoop(botCtx)
-	}
-	downloaderSvc.StartCleanupLoop(botCtx)
 	if exec.Command("deno", "--version").Run() != nil && exec.Command("node", "--version").Run() != nil {
 		logger.Warn("neither deno nor node found in PATH; YouTube downloads may fail (JS runtime required by yt-dlp)")
 	}
 	warnIfFFmpegMissingLibass(logger)
 
-	router := NewRouter(services, cfg, keyboardManager, logger, tgClient, downloaderSvc)
+	work := newDetachedTasks(ctx)
+	router := NewRouter(services, cfg, keyboardManager, logger, tgClient, downloaderSvc, work)
 
 	webServer := web.NewServer(cfg.WebPort, logger, web.Deps{
 		AppCfg:     cfg,
+		BaseCtx:    work.ctx,
 		DB:         db,
 		Artists:    artistRepo,
 		Releases:   releaseRepo,
@@ -103,8 +97,8 @@ func NewBot(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*Bot,
 		ArtistSvc:  services.Artist,
 	})
 
-	adminNotifier := notify.NewAdminNotifier(provider, tgClient, logger)
-	releaseChecker := worker.NewReleaseChecker(services.Release, logger, cfg.ReleaseCheckInterval, adminNotifier)
+	adminNotifier := notify.NewAdminNotifier(provider, cfg.AdminUsername, tgClient, logger)
+	releaseChecker := worker.NewReleaseChecker(services.Release, logger, cfg.ReleaseCheckInterval, adminNotifier, cfg.Location())
 
 	return &Bot{
 		logger:         logger,
@@ -113,8 +107,8 @@ func NewBot(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*Bot,
 		web:            webServer,
 		router:         router,
 		releaseChecker: releaseChecker,
-		ctx:            botCtx,
-		cancel:         botCancel,
+		downloads:      downloaderSvc,
+		tasks:          work,
 	}, nil
 }
 
@@ -129,55 +123,57 @@ func warnIfFFmpegMissingLibass(logger *slog.Logger) {
 	}
 }
 
-// Start launches the web server, periodic cleanup, background release checker, and long-polling.
+// Start runs the background loops and the web server, then polls Telegram until ctx ends or the web server fails.
 func (b *Bot) Start(ctx context.Context) error {
 	b.logger.Info("Starting bot")
 
-	b.wg.Add(1)
-	go func() {
-		defer b.wg.Done()
-		if err := b.web.Start(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			b.logger.Error("Web server failed", slog.Any("error", err))
-		}
-	}()
+	if err := downloader.EnsureYTDLP(); err != nil {
+		b.logger.Warn("yt-dlp unavailable at startup; downloads disabled until next restart", slog.Any("error", err))
+	} else {
+		downloader.StartYTDLPUpdateLoop(b.tasks.ctx)
+	}
+	b.downloads.StartCleanupLoop(b.tasks.ctx)
+	b.tasks.spawn(b.releaseChecker.Start)
 
-	b.wg.Add(1)
-	go func() {
-		defer b.wg.Done()
-		b.releaseChecker.Start(b.ctx)
-	}()
-
-	b.logger.Info("Bot started successfully")
-
-	return b.telegram.Start(ctx, handlers.BotCommands(), b.router.RegisterRoutes)
+	return pollWhileServing(ctx, b.tasks, b.web.Start, func(ctx context.Context) error {
+		return b.telegram.Start(ctx, handlers.BotCommands(), b.router.RegisterRoutes)
+	})
 }
 
+func pollWhileServing(ctx context.Context, t *tasks, serve func() error, poll func(ctx context.Context) error) error {
+	pollCtx, stopPolling := context.WithCancelCause(ctx)
+	defer stopPolling(nil)
+	t.spawn(func(context.Context) {
+		if err := serve(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			stopPolling(fmt.Errorf("web server failed: %w", err))
+		}
+	})
+
+	err := poll(pollCtx)
+	if ctx.Err() != nil {
+		return nil
+	}
+	if cause := context.Cause(pollCtx); cause != nil {
+		return cause
+	}
+	return err
+}
+
+// Stop runs after polling has ended: it closes the web server, cancels the remaining work, waits for it and closes the database.
 func (b *Bot) Stop() error {
 	b.logger.Info("Stopping bot gracefully")
-
-	if b.cancel != nil {
-		b.cancel()
-	}
 
 	if err := b.web.Stop(); err != nil {
 		b.logger.Warn("Failed to stop web server", slog.Any("error", err))
 	}
-
-	stopped := make(chan struct{})
-	go func() {
-		b.wg.Wait()
-		close(stopped)
-	}()
-
-	select {
-	case <-stopped:
-		b.logger.Info("All background workers stopped cleanly")
-	case <-time.After(15 * time.Second):
-		b.logger.Warn("Shutdown timed out waiting for background workers")
+	b.downloads.Shutdown()
+	if b.tasks.stop(shutdownTimeout) {
+		b.logger.Info("All background work stopped cleanly")
+	} else {
+		b.logger.Warn("Shutdown timed out waiting for background work")
 	}
-
-	if b.db != nil {
-		_ = b.db.Close()
+	if err := b.db.Close(); err != nil {
+		return fmt.Errorf("close database: %w", err)
 	}
 
 	b.logger.Info("Bot stopped successfully")

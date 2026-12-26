@@ -8,7 +8,7 @@ import (
 
 func (s *Server) getStorageUsage(w http.ResponseWriter, r *http.Request) {
 	if s.Downloads == nil {
-		writeJSON(w, map[string]any{"bytes": 0, "formatted": "0 B", "files": 0})
+		writeJSON(w, http.StatusOK, map[string]any{"bytes": 0, "formatted": "0 B", "files": 0})
 		return
 	}
 	b, files, err := s.Downloads.GetStorageUsage()
@@ -16,9 +16,9 @@ func (s *Server) getStorageUsage(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, err)
 		return
 	}
-	writeJSON(w, map[string]any{
+	writeJSON(w, http.StatusOK, map[string]any{
 		"bytes":     b,
-		"formatted": formatBytes(b),
+		"formatted": format.Bytes(b),
 		"files":     files,
 	})
 }
@@ -33,13 +33,9 @@ func (s *Server) cleanStorage(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, err)
 		return
 	}
-	writeJSON(w, map[string]any{
+	writeJSON(w, http.StatusOK, map[string]any{
 		"freed_bytes": freed,
-		"formatted":   formatBytes(freed),
+		"formatted":   format.Bytes(freed),
 		"files":       files,
 	})
-}
-
-func formatBytes(b int64) string {
-	return format.Bytes(b)
 }

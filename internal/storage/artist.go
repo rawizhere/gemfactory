@@ -45,17 +45,31 @@ func (r *ArtistRepository) GetActive(ctx context.Context) ([]model.Artist, error
 	return artists, nil
 }
 
-func (r *ArtistRepository) Update(ctx context.Context, artist *model.Artist) error {
-	_, err := r.db.NewUpdate().
-		Model(artist).
-		WherePK().
-		Exec(ctx)
-
-	if err != nil {
-		return fmt.Errorf("failed to update artist: %w", err)
+// Patch changes only the given (non-nil) columns and returns the resulting row, or nil if the artist does not exist.
+func (r *ArtistRepository) Patch(ctx context.Context, id int, name *string, isActive *bool, gender *model.Gender) (*model.Artist, error) {
+	q := r.db.NewUpdate().
+		Model((*model.Artist)(nil)).
+		Set("updated_at = CURRENT_TIMESTAMP").
+		Where("artist_id = ?", id).
+		Returning("*")
+	if name != nil {
+		q = q.Set("name = ?", *name)
+	}
+	if isActive != nil {
+		q = q.Set("is_active = ?", *isActive)
+	}
+	if gender != nil {
+		q = q.Set("gender = ?", *gender)
 	}
 
-	return nil
+	var rows []model.Artist
+	if _, err := q.Exec(ctx, &rows); err != nil {
+		return nil, fmt.Errorf("failed to patch artist: %w", err)
+	}
+	if len(rows) == 0 {
+		return nil, nil
+	}
+	return &rows[0], nil
 }
 
 func (r *ArtistRepository) Delete(ctx context.Context, id int) error {

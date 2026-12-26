@@ -1,10 +1,11 @@
-import { $, $$, el, tableWrap, api, showMsg, exportToCSV, confirmDialog, toast } from './api.js';
+import { $, $$, el, tableWrap, api, showMsg, exportToCSV, confirmDialog, toast, renderReleaseLinks, bindRangeSelect, debounce } from './api.js';
 
 let releases = [];
 let currentPage = 1;
 let pageSize = 50;
-let lastCheckedIndex = -1;
 let onReleasesLoadedCallback = null;
+let rangeSelect = null;
+let loadController = null;
 
 export function setReleasesLoadedCallback(cb) {
   onReleasesLoadedCallback = cb;
@@ -71,12 +72,10 @@ function updateFilterDatalist() {
     }
   }
 
-  // Populate parser year select in clean descending order
   const parseYearSelect = $('#parse-year');
   if (parseYearSelect && parseYearSelect.children.length === 0) {
     const currentYear = new Date().getFullYear();
-    const parserYears = [currentYear + 1, currentYear, currentYear - 1, currentYear - 2];
-    parserYears.forEach((y) => {
+    [currentYear + 1, currentYear, currentYear - 1, currentYear - 2].forEach((y) => {
       parseYearSelect.appendChild(el('option', { value: String(y) }, String(y)));
     });
     parseYearSelect.value = String(currentYear);
@@ -117,7 +116,7 @@ function renderPager(totalRows) {
   });
   controls.appendChild(nextBtn);
 
-  const sizeSelect = el('select', { 'aria-label': 'Page size', style: 'padding:0.18rem 0.4rem;font-size:0.78rem' });
+  const sizeSelect = el('select', { class: 'pager-size', 'aria-label': 'Page size' });
   [50, 100, 200, 0].forEach((sz) => {
     sizeSelect.appendChild(el('option', { value: String(sz) }, sz === 0 ? 'All' : `${sz} / page`));
   });
@@ -147,21 +146,16 @@ function updateRelBar() {
   $('#rel-artist-clear').hidden = !artistVal;
 
   const hasActiveFilters = Boolean(searchVal || artistVal || yearVal || monthVal || sortVal);
-  const resetBtn = $('#rel-reset');
-  if (resetBtn) {
-    resetBtn.classList.toggle('active-filter', hasActiveFilters);
-  }
+  $('#rel-reset')?.classList.toggle('active-filter', hasActiveFilters);
 }
 
 export function renderReleases() {
   const box = $('#releases-table');
   box.textContent = '';
-  // Rows are rebuilt, so any previous selection is gone.
   $('#rel-check-all').checked = false;
-  lastCheckedIndex = -1;
+  rangeSelect?.reset();
 
   const allVisible = getVisibleReleases();
-  // Clamp before slicing: deletions or filters can leave currentPage past the last page.
   const totalPages = pageSize === 0 ? 1 : Math.max(1, Math.ceil(allVisible.length / pageSize));
   currentPage = Math.min(Math.max(currentPage, 1), totalPages);
   $('#rel-count').textContent = `${allVisible.length} of ${releases.length}`;
@@ -173,7 +167,6 @@ export function renderReleases() {
     return;
   }
 
-  // Slice for pagination
   const pagedRows = pageSize === 0 ? allVisible : allVisible.slice((currentPage - 1) * pageSize, currentPage * pageSize);
 
   const table = el('table');
@@ -187,108 +180,73 @@ export function renderReleases() {
 
   const tbody = el('tbody');
   pagedRows.forEach((r, rowIndex) => {
-    const tr = el('tr');
+    const tr = el('tr', { 'data-id': String(r.id) });
 
-    // Checkbox with Shift-click
     const tdChk = el('td', { class: 'num' });
-    const chk = el('input', { type: 'checkbox', value: String(r.id), 'aria-label': r.title });
-    chk.dataset.index = String(rowIndex);
-    chk.addEventListener('click', (e) => {
-      if (e.shiftKey && lastCheckedIndex !== -1) {
-        const checkboxes = Array.from($$('#releases-table input[type=checkbox]'));
-        const start = Math.min(lastCheckedIndex, rowIndex);
-        const end = Math.max(lastCheckedIndex, rowIndex);
-        checkboxes.slice(start, end + 1).forEach((c) => {
-          c.checked = chk.checked;
-        });
-      }
-      lastCheckedIndex = rowIndex;
-      updateRelBar();
-    });
-    tdChk.appendChild(chk);
+    tdChk.appendChild(el('input', {
+      type: 'checkbox',
+      value: String(r.id),
+      'data-index': String(rowIndex),
+      'aria-label': r.title,
+    }));
     tr.appendChild(tdChk);
 
-    // Artist name (clickable)
     const tdArtist = el('td');
-    const artistLink = el('button', { type: 'button', class: 'count-link', title: 'Filter by this artist' }, r.artist);
-    artistLink.addEventListener('click', () => filterByArtist(r.artist));
-    tdArtist.appendChild(artistLink);
+    tdArtist.appendChild(el('button', {
+      type: 'button',
+      class: 'count-link',
+      'data-action': 'filter-artist',
+      'data-artist': r.artist,
+      title: 'Filter by this artist',
+    }, r.artist));
     tr.appendChild(tdArtist);
 
-    // Title
     tr.appendChild(el('td', { class: 'title-cell' }, r.title));
-
-    // Date
     tr.appendChild(el('td', { class: 'date' }, r.date));
 
-    // Title Track
     const tdTrack = el('td');
-    if (r.title_track) {
-      tdTrack.appendChild(el('span', { style: 'color:var(--muted)' }, r.title_track));
-    } else {
-      tdTrack.appendChild(el('span', { style: 'color:var(--muted)' }, '—'));
-    }
+    tdTrack.appendChild(el('span', { class: 'muted' }, r.title_track || '—'));
     tr.appendChild(tdTrack);
 
-    // Links
-    const tdLinks = el('td');
-    let hasLinks = false;
-    if (r.mv) {
-      tdLinks.appendChild(el('a', { href: r.mv, target: '_blank', rel: 'noopener' }, 'MV'));
-      hasLinks = true;
-    }
-    if (r.spotify) {
-      if (hasLinks) tdLinks.appendChild(document.createTextNode(' · '));
-      tdLinks.appendChild(el('a', { href: r.spotify, target: '_blank', rel: 'noopener' }, 'Spotify'));
-      hasLinks = true;
-    }
-    if (!hasLinks) {
-      tdLinks.appendChild(el('span', { style: 'color:var(--muted)' }, '—'));
-    }
-    tr.appendChild(tdLinks);
+    tr.appendChild(renderReleaseLinks(r));
 
-    // Actions
-    const tdDel = el('td', { style: 'text-align:right' });
-    const delBtn = el('button', { class: 'btn btn-row', type: 'button' }, 'Delete');
-    delBtn.addEventListener('click', async () => {
-      if (!(await confirmDialog(`Delete release "${r.title}" (${r.artist})?`))) return;
-      try {
-        delBtn.disabled = true;
-        await api('DELETE', `/api/releases/${r.id}`);
-        releases = releases.filter((x) => x.id !== r.id);
-        renderReleases();
-        await loadReleases();
-      } catch (err) {
-        toast(`Delete failed: ${err.message}`, 'error');
-        await loadReleases();
-      }
-    });
-    tdDel.appendChild(delBtn);
+    const tdDel = el('td', { class: 'actions-cell' });
+    tdDel.appendChild(el('button', {
+      class: 'btn btn-row',
+      type: 'button',
+      'data-action': 'delete-release',
+      'data-id': String(r.id),
+    }, 'Delete'));
     tr.appendChild(tdDel);
 
     tbody.appendChild(tr);
   });
 
   table.appendChild(tbody);
-  box.appendChild(tableWrap(table));
+  box.appendChild(tableWrap(table, 'Releases'));
   renderPager(allVisible.length);
   updateRelBar();
 }
 
-export async function loadReleases() {
+export function computeReleaseCounts() {
+  const counts = {};
+  releases.forEach((r) => {
+    if (r.artist) counts[r.artist] = (counts[r.artist] || 0) + 1;
+  });
+  return counts;
+}
+
+export async function loadReleases({ silent = false } = {}) {
+  loadController?.abort();
+  const controller = new AbortController();
+  loadController = controller;
   try {
-    releases = await api('GET', '/api/releases');
+    releases = await api('GET', '/api/releases', undefined, { signal: controller.signal });
     updateFilterDatalist();
-
-    // Compute release counts per artist
-    const counts = {};
-    releases.forEach((r) => {
-      if (r.artist) counts[r.artist] = (counts[r.artist] || 0) + 1;
-    });
-    if (onReleasesLoadedCallback) onReleasesLoadedCallback(counts);
-
+    if (!silent) onReleasesLoadedCallback?.(computeReleaseCounts());
     renderReleases();
   } catch (err) {
+    if (err.name === 'AbortError') return;
     console.error('Failed to load releases:', err);
   }
 }
@@ -314,13 +272,46 @@ export function resetFilters() {
 }
 
 export function initReleases() {
-  $('#rel-search').addEventListener('input', () => {
+  const tableBox = $('#releases-table');
+  rangeSelect = bindRangeSelect(tableBox, updateRelBar);
+
+  tableBox.addEventListener('click', async (e) => {
+    const filterBtn = e.target.closest('button[data-action="filter-artist"]');
+    if (filterBtn) {
+      filterByArtist(filterBtn.dataset.artist || '');
+      return;
+    }
+    const delBtn = e.target.closest('button[data-action="delete-release"]');
+    if (delBtn) {
+      const id = Number(delBtn.dataset.id);
+      const r = releases.find((x) => x.id === id);
+      if (!r) return;
+      if (!(await confirmDialog(`Delete release "${r.title}" (${r.artist})?`))) return;
+      try {
+        delBtn.disabled = true;
+        await api('DELETE', `/api/releases/${r.id}`);
+        releases = releases.filter((x) => x.id !== r.id);
+        renderReleases();
+        await loadReleases();
+      } catch (err) {
+        toast(`Delete failed: ${err.message}`, 'error');
+        await loadReleases();
+      }
+    }
+  });
+
+  const debouncedFilter = debounce(() => {
     currentPage = 1;
     renderReleases();
+  }, 150);
+
+  $('#rel-search').addEventListener('input', () => {
+    updateRelBar();
+    debouncedFilter();
   });
   $('#rel-artist-input').addEventListener('input', () => {
-    currentPage = 1;
-    renderReleases();
+    updateRelBar();
+    debouncedFilter();
   });
   $('#rel-year').addEventListener('change', () => {
     currentPage = 1;
@@ -359,11 +350,10 @@ export function initReleases() {
     updateRelBar();
   });
 
-  $('#releases-table').addEventListener('change', (ev) => {
+  tableBox.addEventListener('change', (ev) => {
     if (ev.target.type === 'checkbox') updateRelBar();
   });
 
-  // Parser form submission
   $('#parser-form')?.addEventListener('submit', async (e) => {
     e.preventDefault();
     const btn = $('#parse-btn');
@@ -382,14 +372,13 @@ export function initReleases() {
       await loadReleases();
     } catch (err) {
       showMsg(msg, `Scraper error: ${err.message}`, false, 6000);
-      await loadReleases(); // releases saved before the failure
+      await loadReleases();
     } finally {
       btn.disabled = false;
       btn.textContent = 'Run Scraper';
     }
   });
 
-  // Export CSV
   $('#rel-export')?.addEventListener('click', () => {
     const visible = getVisibleReleases();
     exportToCSV('releases.csv', visible, {

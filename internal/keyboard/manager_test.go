@@ -3,8 +3,6 @@ package keyboard
 import (
 	"testing"
 
-	"log/slog"
-
 	"github.com/stretchr/testify/require"
 
 	"gemfactory/internal/config"
@@ -12,7 +10,7 @@ import (
 
 func TestKeyboardManager(t *testing.T) {
 	cfg := &config.Config{Timezone: "UTC"}
-	mgr := NewManager(nil, cfg, slog.New(slog.DiscardHandler))
+	mgr := NewManager(nil, cfg)
 
 	mainKb := mgr.GetMainKeyboard()
 	require.NotNil(t, mainKb)

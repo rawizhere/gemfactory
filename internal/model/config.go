@@ -20,5 +20,6 @@ type Config struct {
 
 type ConfigRepository interface {
 	GetAll(ctx context.Context) ([]Config, error)
-	Set(ctx context.Context, key, value string) error
+	// SetMany stores all values or, on error, none of them.
+	SetMany(ctx context.Context, values map[string]string) error
 }
