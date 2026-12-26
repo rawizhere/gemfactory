@@ -3,8 +3,13 @@ package settings
 import (
 	"context"
 	"errors"
+	"maps"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"gemfactory/internal/model"
@@ -103,4 +108,159 @@ func TestFailedReloadKeepsTheLastValues(t *testing.T) {
 	repo.err = errors.New("db down")
 	p.Invalidate()
 	require.Equal(t, 1, p.Int(context.Background(), DownloadConcurrency))
+}
+
+func TestReadsSkipInvalidValues(t *testing.T) {
+	ctx := context.Background()
+	t.Setenv("CLIP_CRF", "30")
+	t.Setenv("CLIP_PRESET", "")
+	t.Setenv("CLIP_AUDIO_BITRATE", "")
+	p := New(&countingRepo{values: map[string]string{
+		"CLIP_CRF":            "99",
+		"CLIP_PRESET":         "warp",
+		"SCRAPER_USER_AGENTS": "# only a comment",
+		"GROK_ENABLED":        "Off",
+		"CLIP_DELETE_STATUS":  "YES",
+		"TRANSLATION_TIMEOUT": "3m",
+	}})
+	v, src := p.Resolve(ctx, ClipCRF)
+	require.Equal(t, []string{"30", "env"}, []string{v, src}, "out of range in the DB falls through to env")
+	require.Equal(t, "fast", p.Value(ctx, ClipPreset))
+	require.Equal(t, ScraperUserAgents.Def, p.Value(ctx, ScraperUserAgents))
+	require.False(t, p.Bool(ctx, GrokEnabled))
+	require.True(t, p.Bool(ctx, ClipDeleteStatus))
+	require.Equal(t, 180, p.Int(ctx, TranslationTimeout))
+}
+
+func TestProxyIsMasked(t *testing.T) {
+	require.True(t, YTDLPProxy.Masked)
+}
+
+// slowRepo blocks GetAll until gate is closed or receives.
+type slowRepo struct {
+	model.ConfigRepository
+	gate  chan struct{}
+	loads atomic.Int32
+	value atomic.Value
+}
+
+func (r *slowRepo) GetAll(context.Context) ([]model.Config, error) {
+	r.loads.Add(1)
+	v := r.value.Load().(string)
+	<-r.gate
+	return []model.Config{{Key: "CLIP_CRF", Value: v}}, nil
+}
+
+func TestConcurrentReadersShareOneLoad(t *testing.T) {
+	repo := &slowRepo{gate: make(chan struct{})}
+	repo.value.Store("25")
+	p := New(repo)
+
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	require.Equal(t, 20, p.Int(canceled, ClipCRF), "a canceled reader does not wait for the DB")
+
+	var wg sync.WaitGroup
+	for range 20 {
+		wg.Go(func() { assert.Equal(t, 25, p.Int(context.Background(), ClipCRF)) })
+	}
+	close(repo.gate)
+	wg.Wait()
+	require.EqualValues(t, 1, repo.loads.Load())
+}
+
+func TestInvalidateDuringLoadReadsAgain(t *testing.T) {
+	repo := &slowRepo{gate: make(chan struct{})}
+	repo.value.Store("25")
+	p := New(repo)
+	got := make(chan int)
+	go func() { got <- p.Int(context.Background(), ClipCRF) }()
+	require.Eventually(t, func() bool { return repo.loads.Load() == 1 }, time.Second, time.Millisecond)
+	repo.value.Store("26")
+	p.Invalidate()
+	close(repo.gate)
+	require.Equal(t, 26, <-got)
+}
+
+func TestFailedLoadBacksOff(t *testing.T) {
+	repo := &failingRepo{countingRepo: countingRepo{values: map[string]string{"CLIP_CRF": "25"}}, getErr: errors.New("db down")}
+	p := New(repo)
+	p.retryDelay = time.Hour
+	for range 5 {
+		require.Equal(t, 20, p.Int(t.Context(), ClipCRF))
+	}
+	require.Equal(t, 1, repo.loads)
+	repo.getErr = nil
+	p.Invalidate()
+	require.Equal(t, 25, p.Int(t.Context(), ClipCRF), "Invalidate skips the pause")
+}
+
+type failingRepo struct {
+	countingRepo
+	getErr, setErr error
+	batches        int
+}
+
+func (r *failingRepo) GetAll(ctx context.Context) ([]model.Config, error) {
+	rows, _ := r.countingRepo.GetAll(ctx)
+	return rows, r.getErr
+}
+
+func (r *failingRepo) SetMany(_ context.Context, values map[string]string) error {
+	r.batches++
+	if r.setErr != nil {
+		return r.setErr
+	}
+	maps.Copy(r.values, values)
+	return nil
+}
+
+func TestSetManyNotifiesOnceAndOnlyOnSuccess(t *testing.T) {
+	repo := &failingRepo{countingRepo: countingRepo{values: map[string]string{}}}
+	p := New(repo)
+	calls := 0
+	p.OnChange(func() { calls++ })
+
+	require.NoError(t, p.SetMany(t.Context(), map[string]string{"CLIP_CRF": " 25 ", "SUBS_CRF": "26"}))
+	require.Equal(t, 1, calls)
+	require.Equal(t, 1, repo.batches)
+	require.Equal(t, 25, p.Int(t.Context(), ClipCRF))
+
+	require.Error(t, p.SetMany(t.Context(), map[string]string{"CLIP_CRF": "99", "SUBS_CRF": "21"}), "one bad value refuses the batch")
+	require.Equal(t, 1, repo.batches)
+
+	repo.setErr = errors.New("db down")
+	require.Error(t, p.Set(t.Context(), "CLIP_CRF", "30"))
+	require.Equal(t, 1, calls)
+
+	require.ErrorIs(t, New(nil).Set(t.Context(), "CLIP_CRF", "30"), ErrNoStore)
+}
+
+func TestAdminIdentity(t *testing.T) {
+	ctx := t.Context()
+	repo := &failingRepo{countingRepo: countingRepo{values: map[string]string{}}, getErr: errors.New("db down")}
+	p := New(repo)
+	_, err := p.AdminIDWithStatus(ctx, "boss")
+	require.Error(t, err, "an unreadable table is not the same as an unknown admin")
+
+	repo.getErr = nil
+	p.Invalidate()
+	id, err := p.AdminIDWithStatus(ctx, "boss")
+	require.NoError(t, err)
+	require.Zero(t, id)
+
+	require.NoError(t, p.SetAdminIdentity(ctx, 42, "@Boss"))
+	require.Equal(t, 1, repo.batches)
+	id, err = p.AdminIDWithStatus(ctx, "@boss")
+	require.NoError(t, err)
+	require.EqualValues(t, 42, id)
+	require.Zero(t, p.AdminID(ctx, "someone"))
+
+	repo.getErr = errors.New("db down")
+	p.Invalidate()
+	id, err = p.AdminIDWithStatus(ctx, "boss")
+	require.NoError(t, err, "a known admin survives a DB outage")
+	require.EqualValues(t, 42, id)
+	_, err = p.AdminIDWithStatus(ctx, "someone")
+	require.Error(t, err)
 }

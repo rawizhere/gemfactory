@@ -49,5 +49,17 @@ func (c *Config) Validate() error {
 	if _, err := time.LoadLocation(c.Timezone); err != nil {
 		return fmt.Errorf("invalid TIMEZONE %q: %w", c.Timezone, err)
 	}
+	if c.ReleaseCheckInterval <= 0 {
+		return fmt.Errorf("RELEASE_CHECK_INTERVAL must be positive, got %s", c.ReleaseCheckInterval)
+	}
 	return nil
+}
+
+// Location returns the configured time zone, or UTC when it is missing or invalid.
+func (c *Config) Location() *time.Location {
+	loc, err := time.LoadLocation(c.Timezone)
+	if err != nil {
+		return time.UTC
+	}
+	return loc
 }

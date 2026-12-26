@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"gemfactory/internal/model"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/uptrace/bun"
@@ -44,17 +46,27 @@ func (r *ReleaseRepository) GetByArtistID(ctx context.Context, artistID int) ([]
 	return releases, nil
 }
 
+const artistSearchLimit = 500
+
+var likeEscaper = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+
+func escapeLike(s string) string { return likeEscaper.Replace(s) }
+
+// GetByArtist finds active releases by part of the artist name: the newest artistSearchLimit of them, oldest first.
 func (r *ReleaseRepository) GetByArtist(ctx context.Context, artistName string) ([]model.Release, error) {
+	pattern := "%" + escapeLike(artistName) + "%"
 	var releases []model.Release
 	err := r.db.NewSelect().
 		Model(&releases).
 		Relation("Artist").
-		Where("(artist.name ILIKE ? OR release.display_artist ILIKE ?) AND release.is_active = true", "%"+artistName+"%", "%"+artistName+"%").
-		Order("date ASC").
+		Where("(artist.name ILIKE ? OR release.display_artist ILIKE ?) AND release.is_active = true", pattern, pattern).
+		Order("date DESC", "release_id DESC").
+		Limit(artistSearchLimit).
 		Scan(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("failed to query releases by artist name: %w", err)
 	}
+	slices.Reverse(releases)
 	return releases, nil
 }
 
@@ -83,6 +95,7 @@ func (r *ReleaseRepository) GetTotalCount(ctx context.Context) (int, error) {
 	return int(count), nil
 }
 
+// Create inserts release and fills in its ReleaseID; the ID stays 0 when the row already exists, hidden rows included.
 func (r *ReleaseRepository) Create(ctx context.Context, release *model.Release) error {
 	_, err := r.db.NewInsert().
 		Model(release).

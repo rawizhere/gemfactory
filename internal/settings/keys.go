@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"gemfactory/internal/config"
 )
@@ -12,10 +13,12 @@ import (
 type Key struct {
 	Name     string
 	Def      string
-	Masked   bool // API-key style value, shown masked
+	Masked   bool // secret value, shown masked
 	Range    *Range
 	Options  []string
 	Validate func(string) error
+
+	normalize func(string) string
 }
 
 // Range is an inclusive integer range.
@@ -46,12 +49,43 @@ func (k Key) Check(v string) (string, error) {
 	return v, nil
 }
 
+func (k Key) accept(v string) (string, bool) {
+	v = strings.TrimSpace(v)
+	if k.normalize != nil {
+		v = k.normalize(v)
+	}
+	v, err := k.Check(v)
+	return v, err == nil && v != ""
+}
+
 func intKey(name string, def, min, max int) Key {
 	return Key{Name: name, Def: strconv.Itoa(def), Range: &Range{Min: min, Max: max}}
 }
 
 func boolKey(name string, def bool) Key {
-	return Key{Name: name, Def: strconv.FormatBool(def), Options: []string{"false", "true"}}
+	return Key{Name: name, Def: strconv.FormatBool(def), Options: []string{"false", "true"}, normalize: normalizeBool}
+}
+
+func normalizeBool(v string) string {
+	switch strings.ToLower(v) {
+	case "1", "true", "yes", "on":
+		return "true"
+	case "0", "false", "no", "off":
+		return "false"
+	default:
+		return v
+	}
+}
+
+func secondsKey(name string, def, min, max int) Key {
+	k := intKey(name, def, min, max)
+	k.normalize = func(v string) string {
+		if d, err := time.ParseDuration(v); err == nil {
+			return strconv.Itoa(int(d.Seconds()))
+		}
+		return v
+	}
+	return k
 }
 
 // Web-editable keys, in the order the settings panel lists them.
@@ -62,7 +96,7 @@ var (
 	ClipMaxDurationSeconds   = intKey("CLIP_MAX_DURATION_SECONDS", 300, 5, 3600)
 	ClipMaxDurationHQSeconds = intKey("CLIP_MAX_DURATION_HQ_SECONDS", 30, 5, 600)
 	ClipMaxIntervals         = intKey("CLIP_MAX_INTERVALS", 5, 1, 50)
-	YTDLPProxy               = Key{Name: "YTDLP_PROXY"}
+	YTDLPProxy               = Key{Name: "YTDLP_PROXY", Masked: true}
 	YTDLPCDNStrategy         = Key{Name: "YTDLP_CDN_STRATEGY", Def: "fallback_first", Options: []string{"fallback_first", "primary_first", "off"}}
 	YTDLPSocketTimeout       = intKey("YTDLP_SOCKET_TIMEOUT", 10, 3, 60)
 	YTDLPRetries             = intKey("YTDLP_RETRIES", 1, 0, 10)
@@ -71,7 +105,7 @@ var (
 	ClipPreset               = Key{Name: "CLIP_PRESET", Def: "fast", Options: []string{"ultrafast", "superfast", "veryfast", "faster", "fast", "medium", "slow"}}
 	ClipAudioBitrate         = Key{Name: "CLIP_AUDIO_BITRATE", Def: "192k", Options: []string{"128k", "192k", "256k", "320k"}}
 	ClipDeleteStatus         = boolKey("CLIP_DELETE_STATUS", false)
-	TranslationTimeout       = intKey("TRANSLATION_TIMEOUT", 180, 10, 600)
+	TranslationTimeout       = secondsKey("TRANSLATION_TIMEOUT", 180, 10, 600)
 	SubsYouTubeOnly          = boolKey("SUBS_YOUTUBE_ONLY", false)
 	SubsSourcePrefRU         = Key{Name: "SUBS_SOURCE_PREF_RU", Def: "en,ko"}
 	TranslationPrompt        = Key{Name: "TRANSLATION_PROMPT", Def: defaultTranslationPrompt}
