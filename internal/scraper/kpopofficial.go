@@ -42,46 +42,45 @@ func (f *Fetcher) ParseYear(ctx context.Context, year string) iter.Seq2[Release,
 }
 
 func (f *Fetcher) parseRESTWindow(ctx context.Context, after, before time.Time, month, year string, yield func(Release, error) bool) {
-	posts, err := f.httpClient.FetchAlbumsWindow(ctx, after, before)
-	if err != nil {
-		f.logger.Warn("REST album fetch failed", slog.Any("error", err))
-		yield(Release{}, err)
-		return
-	}
-	f.logger.Info("Fetched albums via REST",
-		slog.Int("count", len(posts)),
-		slog.String("month", month),
-		slog.String("year", year))
-
-	for _, post := range posts {
-		if ctx.Err() != nil {
+	total := 0
+	for posts, err := range f.httpClient.AlbumPages(ctx, after, before) {
+		if err != nil {
+			f.logger.Warn("REST album fetch failed", slog.Any("error", err))
+			yield(Release{}, err)
 			return
 		}
-		if post.Link == "" || post.Content.Rendered == "" {
-			continue
-		}
-		wrapped := "<h1 class=\"entry-title\">" + post.Title.Rendered + "</h1>" +
-			"<div class=\"entry-content\">" + post.Content.Rendered + "</div>"
-		doc, docErr := goquery.NewDocumentFromReader(strings.NewReader(wrapped))
-		if docErr != nil {
-			continue
-		}
-
-		for _, r := range parseEventPageFromDoc(doc, post.Link) {
-			if month != "" {
-				if !releaseInMonth(r.Date, month, year) {
-					continue
-				}
-			} else if year != "" {
-				if !releaseInYear(r.Date, year) {
-					continue
-				}
-			}
-			if !yield(*r, nil) {
+		total += len(posts)
+		for _, post := range posts {
+			if err := ctx.Err(); err != nil {
+				yield(Release{}, err)
 				return
+			}
+			for _, r := range parsePost(post) {
+				if month != "" && !releaseInMonth(r.Date, month, year) || month == "" && !releaseInYear(r.Date, year) {
+					continue
+				}
+				if !yield(*r, nil) {
+					return
+				}
 			}
 		}
 	}
+	f.logger.Info("Fetched albums via REST",
+		slog.Int("count", total),
+		slog.String("month", month),
+		slog.String("year", year))
+}
+
+func parsePost(post AlbumPost) []*Release {
+	if post.Link == "" || post.Content.Rendered == "" {
+		return nil
+	}
+	doc, err := goquery.NewDocumentFromReader(strings.NewReader("<h1 class=\"entry-title\">" + post.Title.Rendered + "</h1>" +
+		"<div class=\"entry-content\">" + post.Content.Rendered + "</div>"))
+	if err != nil {
+		return nil
+	}
+	return parseEventPageFromDoc(doc, post.Link)
 }
 
 type eventRaw struct {

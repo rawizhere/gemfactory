@@ -7,7 +7,6 @@ import (
 	"gemfactory/internal/model"
 	"gemfactory/internal/scraper"
 	"iter"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -25,7 +24,21 @@ type ReleaseService struct {
 	logger     *slog.Logger
 	mu         sync.Mutex
 	lastParse  atomic.Pointer[ParseResult]
+	loc        *time.Location // nil means the process time zone
 }
+
+// SetLocation sets the time zone that decides the current month; call it before the service is used.
+func (s *ReleaseService) SetLocation(loc *time.Location) { s.loc = loc }
+
+func (s *ReleaseService) now() time.Time {
+	if s.loc == nil {
+		return time.Now()
+	}
+	return time.Now().In(s.loc)
+}
+
+// errInvalidRelease marks scraped data that cannot be stored, as opposed to a database failure.
+var errInvalidRelease = errors.New("invalid release")
 
 // ErrParseRunning means another scraper run holds the lock; the new run did nothing.
 var ErrParseRunning = errors.New("a release scrape is already running")
@@ -78,8 +91,22 @@ func resolveMonth(query string, now time.Time) (month string, year int) {
 	return month, nearestYear(model.MonthNumber(month), now)
 }
 
+// monthRange returns the first and last day of a month given by its English name.
+func monthRange(month string, year int) (start, end time.Time, err error) {
+	number := model.MonthNumber(month)
+	if number == 0 || year <= 0 {
+		return start, end, fmt.Errorf("invalid month %q of year %d", month, year)
+	}
+	start = time.Date(year, time.Month(number), 1, 0, 0, 0, 0, time.UTC)
+	return start, start.AddDate(0, 1, -1), nil
+}
+
 func (s *ReleaseService) GetReleasesForMonth(ctx context.Context, month string, femaleOnly, maleOnly bool) (ReleaseList, error) {
-	month, year := resolveMonth(month, time.Now())
+	month, year := resolveMonth(month, s.now())
+	startDate, endDate, err := monthRange(month, year)
+	if err != nil {
+		return ReleaseList{}, err
+	}
 
 	var gender string
 	if femaleOnly {
@@ -87,9 +114,6 @@ func (s *ReleaseService) GetReleasesForMonth(ctx context.Context, month string, 
 	} else if maleOnly {
 		gender = "male"
 	}
-
-	startDate := time.Date(year, time.Month(model.MonthNumber(month)), 1, 0, 0, 0, 0, time.UTC)
-	endDate := startDate.AddDate(0, 1, -1)
 
 	allReleases, err := s.repo.GetByDateRange(ctx, startDate, endDate)
 	if err != nil {
@@ -115,8 +139,9 @@ var genericTitles = []string{
 	"mv", "audio", "video",
 }
 
-// upsert matches release against the artist's existing rows in memory and returns the updated row set.
-func (s *ReleaseService) upsert(ctx context.Context, release *model.Release, existing []model.Release) ([]model.Release, error) {
+// upsert matches release against the artist's existing rows in memory and returns the resulting rows, leaving existing as it was.
+// found is false when the release was dropped: a placeholder, or a row the database already has hidden.
+func (s *ReleaseService) upsert(ctx context.Context, release *model.Release, existing []model.Release) (rows []model.Release, found bool, err error) {
 	release.Title = CleanReleaseTitle(release.Title)
 	release.AlbumName = CleanReleaseTitle(release.AlbumName)
 	release.TitleTrack = CleanReleaseTitle(release.TitleTrack)
@@ -130,65 +155,84 @@ func (s *ReleaseService) upsert(ctx context.Context, release *model.Release, exi
 		}
 	}
 
-	release.MV = CleanLink(release.MV)
-	release.Spotify = CleanLink(release.Spotify)
-
-	// Skip placeholder releases: the site links pre-release posts to the parent album,
-	// so a shorter album name for the same date adds nothing to the fuller row.
-	album := strings.ToLower(strings.TrimSpace(release.AlbumName))
-	for i := range existing {
-		r := &existing[i]
-		if r.Date.Equal(release.Date) && album != "" && len(album) < len(r.AlbumName) &&
-			strings.HasPrefix(strings.ToLower(strings.TrimSpace(r.AlbumName)), album) {
-			return existing, nil
-		}
-	}
+	release.MV = linkTo(CleanLink(release.MV), mvHosts)
+	release.Spotify = linkTo(release.Spotify, spotifyHosts)
 
 	match := findExisting(existing, release)
+	if match == nil || !samePost(match, release) && !sameText(match.AlbumName, release.AlbumName) {
+		if slices.ContainsFunc(existing, func(r model.Release) bool { return isPlaceholderFor(release, &r) }) {
+			return existing, false, nil
+		}
+	}
 	if match == nil {
-		if release.Title == "" {
-			release.Title = release.AlbumName
-		}
-		if err := s.validateRelease(release); err != nil {
-			return existing, err
-		}
-		if err := s.repo.Create(ctx, release); err != nil {
-			return existing, err
-		}
-		return append(existing, *release), nil
+		return s.insert(ctx, release, existing)
 	}
 
-	dropPlaceholders(match)
-	old := mergedFields(match)
+	merged := *match
+	dropPlaceholders(&merged)
+	fields := mergedFields(&merged)
 	for i, f := range mergedFields(release) {
 		if *f != "" {
-			*old[i] = *f
+			*fields[i] = *f
 		}
 	}
 	if release.SourceURL != "" {
-		match.SourceURL = release.SourceURL
+		merged.SourceURL = release.SourceURL
 	}
-	match.UpdatedAt = time.Now()
+	if release.DisplayArtist != "" {
+		merged.DisplayArtist = release.DisplayArtist
+	}
 
-	updated := *match
+	identity := merged
 	var duplicates []int
 	for i := range existing {
-		r := &existing[i]
-		if r.ReleaseID == match.ReleaseID || !isDuplicateOf(r, &updated) {
+		if existing[i].ReleaseID == match.ReleaseID || !isDuplicateOf(&existing[i], &identity) {
 			continue
 		}
-		duplicate := *r
+		duplicate := existing[i]
 		dropPlaceholders(&duplicate)
-		fillEmpty(match, &duplicate)
-		duplicates = append(duplicates, r.ReleaseID)
+		fillEmpty(&merged, &duplicate)
+		duplicates = append(duplicates, duplicate.ReleaseID)
 	}
 
-	if err := s.repo.Update(ctx, match); err != nil {
-		return existing, err
+	if !sameContent(&merged, match) {
+		merged.UpdatedAt = time.Now()
+		if err := s.repo.Update(ctx, &merged); err != nil {
+			return existing, false, err
+		}
 	}
-	return slices.DeleteFunc(existing, func(r model.Release) bool {
-		return slices.Contains(duplicates, r.ReleaseID) && s.repo.Delete(ctx, r.ReleaseID) == nil
-	}), nil
+
+	var deleteErrs []error
+	for _, r := range existing {
+		if slices.Contains(duplicates, r.ReleaseID) {
+			err := s.repo.Delete(ctx, r.ReleaseID)
+			if err == nil {
+				continue
+			}
+			deleteErrs = append(deleteErrs, err)
+		}
+		if r.ReleaseID == merged.ReleaseID {
+			r = merged
+		}
+		rows = append(rows, r)
+	}
+	return rows, true, errors.Join(deleteErrs...)
+}
+
+func (s *ReleaseService) insert(ctx context.Context, release *model.Release, existing []model.Release) ([]model.Release, bool, error) {
+	if release.Title == "" {
+		release.Title = release.AlbumName
+	}
+	if err := s.validateRelease(release); err != nil {
+		return existing, false, fmt.Errorf("%w: %w", errInvalidRelease, err)
+	}
+	if err := s.repo.Create(ctx, release); err != nil {
+		return existing, false, err
+	}
+	if release.ReleaseID == 0 {
+		return existing, false, nil
+	}
+	return append(slices.Clone(existing), *release), true, nil
 }
 
 func findExisting(existing []model.Release, release *model.Release) *model.Release {
@@ -229,97 +273,135 @@ func (s *ReleaseService) validateRelease(release *model.Release) error {
 }
 
 func (s *ReleaseService) ParseReleasesForMonth(ctx context.Context, monthName string) (int, error) {
+	month, year := resolveMonth(monthName, s.now())
+	start, end, err := monthRange(month, year)
+	if err != nil {
+		return 0, err
+	}
 	if !s.mu.TryLock() {
 		return 0, ErrParseRunning
 	}
 	defer s.mu.Unlock()
 
-	month, yearNum := resolveMonth(monthName, time.Now())
-	year := strconv.Itoa(yearNum)
-	s.logger.Info("Starting to parse releases", slog.String("month", monthName))
-	return s.recordParse(s.parseReleases(ctx, s.scraper.ParseMonth(ctx, month, year), "month",
-		"failed to parse monthly page",
-		[]any{slog.String("month", month), slog.String("year", year)}))
+	n, err := s.parseReleases(ctx, s.scraper.ParseMonth(ctx, month, strconv.Itoa(year)), start, end)
+	if err != nil {
+		err = fmt.Errorf("failed to parse %s %d: %w", month, year, err)
+	}
+	return s.recordParse(n, err)
 }
 
 func (s *ReleaseService) ParseReleasesForYear(ctx context.Context, year string) (int, error) {
+	n, err := strconv.Atoi(strings.TrimSpace(year))
+	if err != nil {
+		return 0, fmt.Errorf("invalid year: %q", year)
+	}
+	return s.ParseReleasesForYears(ctx, []int{n})
+}
+
+// ParseReleasesForYears scrapes the years as one run: a failed year does not stop the next one, and LastParse covers all of them.
+func (s *ReleaseService) ParseReleasesForYears(ctx context.Context, years []int) (int, error) {
+	for _, year := range years {
+		if year <= 0 {
+			return 0, fmt.Errorf("invalid year: %d", year)
+		}
+	}
 	if !s.mu.TryLock() {
 		return 0, ErrParseRunning
 	}
 	defer s.mu.Unlock()
 
-	s.logger.Info("Starting to parse releases for year", slog.String("year", year))
-	return s.recordParse(s.parseReleases(ctx, s.scraper.ParseYear(ctx, year), "year",
-		"failed to parse year "+year,
-		[]any{slog.String("year", year)}))
+	total := 0
+	var errs []error
+	for _, year := range years {
+		start := time.Date(year, time.January, 1, 0, 0, 0, 0, time.UTC)
+		n, err := s.parseReleases(ctx, s.scraper.ParseYear(ctx, strconv.Itoa(year)), start, start.AddDate(1, 0, -1))
+		total += n
+		if err != nil {
+			errs = append(errs, fmt.Errorf("failed to parse year %d: %w", year, err))
+		}
+		if ctx.Err() != nil {
+			break
+		}
+	}
+	return s.recordParse(total, errors.Join(errs...))
 }
 
-// parseReleases scrapes releases from the given iterator and upserts those with matched active artists.
-func (s *ReleaseService) parseReleases(ctx context.Context, releases iter.Seq2[scraper.Release, error], period, scrapeErrPrefix string, endFields []any) (int, error) {
+// parseReleases saves the scraped releases of active artists. All of them must fall between start and end, both inclusive.
+func (s *ReleaseService) parseReleases(ctx context.Context, releases iter.Seq2[scraper.Release, error], start, end time.Time) (int, error) {
+	period := []any{slog.String("from", start.Format(time.DateOnly)), slog.String("to", end.Format(time.DateOnly))}
+	s.logger.Info("Starting to parse releases", period...)
+
 	activeArtists, err := s.artistRepo.GetActive(ctx)
 	if err != nil {
 		return 0, fmt.Errorf("failed to get artists: %w", err)
 	}
+	artists := newArtistIndex(activeArtists)
 
-	artistObjectMap := make(map[string]*model.Artist)
-	for i := range activeArtists {
-		artistObjectMap[strings.ToLower(activeArtists[i].Name)] = &activeArtists[i]
+	stored, err := s.repo.GetByDateRange(ctx, start, end)
+	if err != nil {
+		return 0, fmt.Errorf("failed to load existing releases: %w", err)
+	}
+	// Rows per artist stay in sync as the run saves releases.
+	existing := make(map[int][]model.Release)
+	for _, r := range stored {
+		existing[r.ArtistID] = append(existing[r.ArtistID], r)
 	}
 
-	// Existing rows per artist are loaded once and kept in sync as the run saves releases.
-	existing := make(map[int][]model.Release)
-
-	savedCount := 0
-	for scrapedRelease, err := range releases {
+	found, failed := 0, 0
+	var firstErr error
+	for scraped, err := range releases {
 		if err != nil {
-			return savedCount, fmt.Errorf("%s: %w", scrapeErrPrefix, err)
+			return found, errors.Join(err, firstErr)
 		}
 
-		artist := s.findArtist(scrapedRelease.Artist, artistObjectMap)
+		artist := artists.find(scraped.Artist)
 		if artist == nil {
 			s.logger.Debug("Scraped release artist not matched in active artists",
-				slog.String("artist", scrapedRelease.Artist),
-				slog.String("title", scrapedRelease.Title),
-				slog.String("date", scrapedRelease.Date.Format("2006-01-02")))
+				slog.String("artist", scraped.Artist),
+				slog.String("title", scraped.Title),
+				slog.String("date", scraped.Date.Format(time.DateOnly)))
 			continue
 		}
 
-		release := &model.Release{
+		rows, ok, err := s.upsert(ctx, &model.Release{
 			ArtistID:      artist.ArtistID,
-			DisplayArtist: scrapedRelease.Artist,
-			Title:         scrapedRelease.Title,
-			TitleTrack:    scrapedRelease.TitleTrack,
-			AlbumName:     scrapedRelease.AlbumName,
-			MV:            scrapedRelease.MV,
-			Spotify:       scrapedRelease.Spotify,
-			SourceURL:     scrapedRelease.SourceURL,
-			Date:          scrapedRelease.Date,
+			DisplayArtist: scraped.Artist,
+			Title:         scraped.Title,
+			TitleTrack:    scraped.TitleTrack,
+			AlbumName:     scraped.AlbumName,
+			MV:            scraped.MV,
+			Spotify:       scraped.Spotify,
+			SourceURL:     scraped.SourceURL,
+			Date:          scraped.Date,
 			IsActive:      true,
+		}, existing[artist.ArtistID])
+		existing[artist.ArtistID] = rows
+		if ok {
+			found++
 		}
-
-		rels, loaded := existing[artist.ArtistID]
-		if !loaded {
-			if rels, err = s.repo.GetByArtistID(ctx, artist.ArtistID); err != nil {
-				s.logger.Warn("Failed to load existing releases",
-					slog.String("artist", scrapedRelease.Artist), slog.Any("error", err))
-				continue
+		if err == nil {
+			continue
+		}
+		if ctx.Err() != nil {
+			return found, ctx.Err()
+		}
+		s.logger.Warn("Failed to save release", slog.String("artist", scraped.Artist), slog.Any("error", err))
+		if !errors.Is(err, errInvalidRelease) {
+			failed++
+			if firstErr == nil {
+				firstErr = err
 			}
 		}
-		rels, err = s.upsert(ctx, release, rels)
-		existing[artist.ArtistID] = rels
-		if err != nil {
-			s.logger.Warn("Failed to save release",
-				slog.String("artist", scrapedRelease.Artist),
-				slog.Any("error", err))
-			continue
-		}
-
-		savedCount++
+	}
+	if err := ctx.Err(); err != nil {
+		return found, err
+	}
+	if failed > 0 {
+		return found, fmt.Errorf("%d releases were not saved, first error: %w", failed, firstErr)
 	}
 
-	s.logger.Info("Completed parsing releases for "+period, append(endFields, slog.Int("saved", savedCount))...)
-
-	return savedCount, nil
+	s.logger.Info("Completed parsing releases", append(period, slog.Int("found", found))...)
+	return found, nil
 }
 
 func (s *ReleaseService) GetByArtist(ctx context.Context, artistName string) (ReleaseList, error) {
@@ -329,76 +411,6 @@ func (s *ReleaseService) GetByArtist(ctx context.Context, artistName string) (Re
 	}
 
 	return ReleaseList{Title: "Artist releases for " + artistName, Lines: releaseLines(releases)}, nil
-}
-
-var staticAliases = map[string]string{
-	"tomorrow x together": "txt",
-	"ichillin j":          "ichillin'",
-	"ichillin' j":         "ichillin'",
-}
-
-var collabSplitter = regexp.MustCompile(`(?i)\s+(?:x|feat\.?|ft\.?|with|&)\s+|[,/]`)
-
-func normalizeName(s string) string {
-	var b strings.Builder
-	for _, r := range strings.ToLower(s) {
-		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r >= 0x0400 {
-			b.WriteRune(r)
-		}
-	}
-	return b.String()
-}
-
-func (s *ReleaseService) findArtist(scrapedName string, artistMap map[string]*model.Artist) *model.Artist {
-	raw := strings.ToLower(strings.TrimSpace(scrapedName))
-	if raw == "" {
-		return nil
-	}
-
-	normMap := make(map[string]*model.Artist, len(artistMap))
-	for name, artist := range artistMap {
-		normMap[normalizeName(name)] = artist
-	}
-
-	lookup := func(val string) *model.Artist {
-		val = strings.TrimSpace(val)
-		if val == "" {
-			return nil
-		}
-		if alias, ok := staticAliases[val]; ok {
-			val = alias
-		}
-		return normMap[normalizeName(val)]
-	}
-
-	// variants tries the name as-is, without a "(...)" / " -" suffix, and the text inside the parens.
-	variants := func(name string) *model.Artist {
-		if a := lookup(name); a != nil {
-			return a
-		}
-		base := strings.TrimSpace(strings.Split(name, "(")[0])
-		base = strings.TrimSpace(strings.Split(base, " -")[0])
-		if a := lookup(base); a != nil {
-			return a
-		}
-		if idx := strings.Index(name, "("); idx != -1 {
-			return lookup(strings.Trim(name[idx+1:], ") "))
-		}
-		return nil
-	}
-
-	if a := variants(raw); a != nil {
-		return a
-	}
-	if candidates := collabSplitter.Split(raw, -1); len(candidates) > 1 {
-		for _, cand := range candidates {
-			if a := variants(strings.TrimSpace(cand)); a != nil {
-				return a
-			}
-		}
-	}
-
-	return nil
 }
 
 func (s *ReleaseService) GetTotalReleaseCount(ctx context.Context) (int, error) {

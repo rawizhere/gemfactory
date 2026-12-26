@@ -51,6 +51,11 @@ func TestCleanReleaseString(t *testing.T) {
 		{"1st Single – Song", "Song"},
 		{"Pre-release “Drip”", "Pre-release “Drip”"},
 		{"", ""},
+		{`"`, `"`},
+		{"'", "'"},
+		{`""`, ""},
+		{`"'"`, "'"},
+		{"“", "“"},
 	}
 
 	for _, tt := range tests {
@@ -98,4 +103,22 @@ func TestListHTMLEscapes(t *testing.T) {
 	artists := ArtistList{Female: []string{"A & B", "IVE"}}
 	require.Equal(t, "<b>Female Artists:</b>\n<code>A &amp; B, IVE</code>\n\n<b>Male Artists:</b>\nempty\n\n"+
 		"Total Artists: 2\nFemale: 2\nMale: 0", artists.HTML())
+}
+
+func TestLinkTo(t *testing.T) {
+	for link, ok := range map[string]bool{
+		"https://www.youtube.com/watch?v=1":   true,
+		"https://youtu.be/1":                  true,
+		"https://music.youtube.com/watch?v=1": true,
+		"http://www.youtube.com/watch?v=1":    false,
+		"https://youtube.com.evil.test/watch": false,
+		"https://youtube.com@evil.test/watch": false,
+		"https://user@youtube.com/watch?v=1":  false,
+		"javascript:alert(1)//youtube.com":    false,
+		"https://open.spotify.com/album/1":    false,
+		"":                                    false,
+	} {
+		require.Equal(t, ok, linkTo(link, mvHosts) == link && link != "", link)
+	}
+	require.NotEmpty(t, linkTo("https://open.spotify.com/album/1", spotifyHosts))
 }

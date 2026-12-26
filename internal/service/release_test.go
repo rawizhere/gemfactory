@@ -3,6 +3,8 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
+	"iter"
 	"slices"
 	"strings"
 	"testing"
@@ -13,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"gemfactory/internal/model"
+	"gemfactory/internal/scraper"
 )
 
 func TestValidateRelease(t *testing.T) {
@@ -64,24 +67,13 @@ func TestFindArtist(t *testing.T) {
 	wooah := &model.Artist{ArtistID: 15, Name: ("WOOAH")}
 	ichillin := &model.Artist{ArtistID: 16, Name: ("ICHILLIN'")}
 
-	artists := map[string]*model.Artist{
-		"aespa":      aespa,
-		"blackpink":  blackpink,
-		"txt":        txt,
-		"class:y":    classy,
-		"lightsum":   lightsum,
-		"jeon somi":  somi,
-		"solar":      solar,
-		"zico":       zico,
-		"apink":      apink,
-		"gfriend":    gfriend,
-		"oh my girl": omg,
-		"irene":      irene,
-		"red velvet": redvelvet,
-		"kave":       kave,
-		"wooah":      wooah,
-		"ichillin'":  ichillin,
+	var artists []model.Artist
+	for _, a := range []*model.Artist{
+		aespa, blackpink, txt, classy, lightsum, somi, solar, zico, apink, gfriend, omg, irene, redvelvet, kave, wooah, ichillin,
+	} {
+		artists = append(artists, *a)
 	}
+	idx := newArtistIndex(artists)
 
 	tests := []struct {
 		in   string
@@ -112,7 +104,7 @@ func TestFindArtist(t *testing.T) {
 		{"SORAN", nil},
 	}
 	for _, tc := range tests {
-		got := (&ReleaseService{}).findArtist(tc.in, artists)
+		got := idx.find(tc.in)
 		require.Equal(t, tc.want, got, "findArtist(%q)", tc.in)
 	}
 }
@@ -165,7 +157,7 @@ func TestGetReleasesForMonthDedupAndGenderFilter(t *testing.T) {
 func TestUpsertMatching(t *testing.T) {
 	day := time.Date(2024, time.May, 24, 0, 0, 0, 0, time.UTC)
 	save := func(svc *ReleaseService, repo *mockReleaseRepo, r *model.Release) error {
-		_, err := svc.upsert(context.Background(), r, repo.byArtist)
+		_, _, err := svc.upsert(context.Background(), r, repo.byArtist)
 		return err
 	}
 	newSvc := func(existing ...model.Release) (*ReleaseService, *mockReleaseRepo) {
@@ -202,7 +194,7 @@ func TestUpsertMatching(t *testing.T) {
 		require.Empty(t, repo.updated)
 	})
 	t.Run("same-date duplicate dropped", func(t *testing.T) {
-		dup := model.Release{ReleaseID: 2, ArtistID: 1, Title: "Dup", AlbumName: "", MV: "https://youtu.be/a", Date: day}
+		dup := model.Release{ReleaseID: 2, ArtistID: 1, Title: "Album One", AlbumName: "", MV: "https://youtu.be/a", Date: day}
 		svc, repo := newSvc(base, dup)
 		require.NoError(t, save(svc, repo, &model.Release{ArtistID: 1, Title: "New", AlbumName: "Album One", Date: day, SourceURL: "https://x/1"}))
 		require.Equal(t, []int{2}, repo.deleted)
@@ -229,7 +221,7 @@ func TestRescrapeKeepsOtherReleasesOfTheDay(t *testing.T) {
 			for _, scraped := range rows {
 				scraped.ReleaseID = 0
 				var err error
-				stored, err = svc.upsert(context.Background(), &scraped, stored)
+				stored, _, err = svc.upsert(context.Background(), &scraped, stored)
 				require.NoError(t, err)
 			}
 			require.Empty(t, repo.created)
@@ -252,14 +244,14 @@ func TestNewPostUpdatesItsOwnAlbum(t *testing.T) {
 		{ReleaseID: 2, ArtistID: 1, Title: "Alpha", AlbumName: "Alpha", Date: day, SourceURL: "https://x/2"},
 	}
 	scraped := model.Release{ArtistID: 1, Title: "Alpha", AlbumName: "Alpha", TitleTrack: "SONG", Date: day, SourceURL: "https://x/3"}
-	stored, err := svc.upsert(context.Background(), &scraped, stored)
+	stored, _, err := svc.upsert(context.Background(), &scraped, stored)
 	require.NoError(t, err)
 	require.Empty(t, repo.deleted)
 	require.Equal(t, 2, repo.updated[0].ReleaseID)
 	require.Len(t, stored, 2)
 
 	gamma := model.Release{ArtistID: 1, Title: "Gamma", AlbumName: "Gamma", TitleTrack: "Song", Date: day, SourceURL: "https://x/4"}
-	_, err = svc.upsert(context.Background(), &gamma, stored)
+	_, _, err = svc.upsert(context.Background(), &gamma, stored)
 	require.NoError(t, err)
 	require.Len(t, repo.created, 1, "one song on two albums is two releases")
 }
@@ -272,7 +264,7 @@ func TestFailedSaveKeepsDuplicates(t *testing.T) {
 		{ReleaseID: 1, ArtistID: 1, Title: "A", AlbumName: "A", Date: day},
 		{ReleaseID: 2, ArtistID: 1, Title: "A", AlbumName: "A", MV: "https://youtu.be/a", Date: day},
 	}
-	_, err := svc.upsert(context.Background(), &model.Release{ArtistID: 1, Title: "A", AlbumName: "A", Date: day}, stored)
+	_, _, err := svc.upsert(context.Background(), &model.Release{ArtistID: 1, Title: "A", AlbumName: "A", Date: day}, stored)
 	require.Error(t, err)
 	require.Empty(t, repo.deleted)
 }
@@ -284,14 +276,14 @@ func TestPlaceholderTitleKeepsTheStoredOne(t *testing.T) {
 	scraped := model.Release{ArtistID: 1, Title: "N/A", AlbumName: "Album", Date: day, SourceURL: "https://x/1"}
 
 	fresh := scraped
-	_, err := svc.upsert(context.Background(), &fresh, nil)
+	_, _, err := svc.upsert(context.Background(), &fresh, nil)
 	require.NoError(t, err)
 	require.Equal(t, "Album", repo.created[0].Title, "a new row needs some title")
 
 	stored := []model.Release{{ReleaseID: 1, ArtistID: 1, Title: "Good", AlbumName: "Album", Date: day, SourceURL: "https://x/1"}}
-	_, err = svc.upsert(context.Background(), &scraped, stored)
+	stored, _, err = svc.upsert(context.Background(), &scraped, stored)
 	require.NoError(t, err)
-	require.Equal(t, "Good", repo.updated[0].Title)
+	require.Equal(t, "Good", stored[0].Title)
 }
 
 func TestDropPlaceholdersTitleTrack(t *testing.T) {
@@ -363,4 +355,210 @@ func TestReleaseLinesMergeOneAlbum(t *testing.T) {
 	require.Equal(t, "X | Football", lines[0].Detail)
 	require.Equal(t, "https://youtu.be/a", lines[0].MV)
 	require.Equal(t, "Other", lines[1].Detail)
+}
+
+func TestArtistIndexCollisions(t *testing.T) {
+	long := model.Artist{ArtistID: 1, Name: "TOMORROW X TOGETHER"}
+	txt := model.Artist{ArtistID: 2, Name: "TXT"}
+	find := func(name string, artists ...model.Artist) int {
+		if a := newArtistIndex(artists).find(name); a != nil {
+			return a.ArtistID
+		}
+		return 0
+	}
+	for _, name := range []string{"TXT", "Tomorrow X Together"} {
+		require.Equal(t, 1, find(name, long), name)
+		require.Equal(t, 2, find(name, txt), name)
+		require.Equal(t, 2, find(name, long, txt), name)
+		require.Equal(t, 2, find(name, txt, long), name)
+	}
+
+	a, b := model.Artist{ArtistID: 5, Name: "CLASS:y"}, model.Artist{ArtistID: 4, Name: "CLASSY"}
+	require.Equal(t, 5, find("class:Y", a, b), "an exact name beats a normalized one")
+	require.Equal(t, 4, find("CLASS-Y", a, b), "the lowest ID wins a tie")
+	require.Zero(t, find("Ü", model.Artist{ArtistID: 1, Name: "Ö"}), "names without comparable letters never match")
+}
+
+func newUpsertService(repo *mockReleaseRepo) *ReleaseService {
+	return &ReleaseService{repo: repo, logger: slog.New(slog.DiscardHandler)}
+}
+
+func TestUpsertKeepsDistinctAlbums(t *testing.T) {
+	day := time.Date(2026, time.May, 1, 0, 0, 0, 0, time.UTC)
+	for name, tc := range map[string]struct {
+		stored, scraped model.Release
+		created         int
+	}{
+		"prefix without a separator": {
+			model.Release{ReleaseID: 1, Title: "Alpha", AlbumName: "Alpha"}, model.Release{Title: "A", AlbumName: "A"}, 1},
+		"prefix with a separator": {
+			model.Release{ReleaseID: 1, Title: "Alpha Deluxe", AlbumName: "Alpha Deluxe"}, model.Release{Title: "Pre", AlbumName: "Alpha"}, 0},
+		"no album and no source": {
+			model.Release{ReleaseID: 1, Title: "Alpha"}, model.Release{Title: "Beta", AlbumName: "Beta"}, 1},
+	} {
+		repo := &mockReleaseRepo{}
+		tc.stored.ArtistID, tc.stored.Date, tc.scraped.ArtistID, tc.scraped.Date = 1, day, 1, day
+		_, found, err := newUpsertService(repo).upsert(t.Context(), &tc.scraped, []model.Release{tc.stored})
+		require.NoError(t, err)
+		require.Len(t, repo.created, tc.created, name)
+		require.Equal(t, tc.created > 0, found, name)
+		require.Empty(t, repo.updated, name)
+	}
+}
+
+func TestUpsertSamePostShorterAlbumUpdates(t *testing.T) {
+	day := time.Date(2026, time.May, 1, 0, 0, 0, 0, time.UTC)
+	repo := &mockReleaseRepo{}
+	stored := []model.Release{{ReleaseID: 1, ArtistID: 1, Title: "Alpha (TBA)", AlbumName: "Alpha (TBA)", Date: day, SourceURL: "https://x/1"}}
+	_, _, err := newUpsertService(repo).upsert(t.Context(), &model.Release{ArtistID: 1, Title: "Alpha", AlbumName: "Alpha", Date: day, SourceURL: "https://x/1"}, stored)
+	require.NoError(t, err)
+	require.Equal(t, "Alpha", repo.updated[0].AlbumName, "the post renamed its album")
+}
+
+func TestUpsertLeavesInputAloneAndSkipsNoops(t *testing.T) {
+	day := time.Date(2026, time.May, 1, 0, 0, 0, 0, time.UTC)
+	stored := []model.Release{{ReleaseID: 1, ArtistID: 1, DisplayArtist: "aespa", Title: "A", AlbumName: "A", Date: day, SourceURL: "https://x/1"}}
+	before := slices.Clone(stored)
+	scraped := func(display string) *model.Release {
+		return &model.Release{ArtistID: 1, DisplayArtist: display, Title: "A", AlbumName: "A", Date: day, SourceURL: "https://x/1"}
+	}
+
+	repo := &mockReleaseRepo{errUpdate: errors.New("timeout")}
+	rows, _, err := newUpsertService(repo).upsert(t.Context(), scraped("aespa (Karina)"), stored)
+	require.Error(t, err)
+	require.Equal(t, before, stored)
+	require.Equal(t, before, rows, "a failed update is not kept in memory")
+
+	repo = &mockReleaseRepo{}
+	_, found, err := newUpsertService(repo).upsert(t.Context(), scraped("aespa"), stored)
+	require.NoError(t, err)
+	require.True(t, found)
+	require.Empty(t, repo.updated, "nothing changed")
+
+	rows, _, err = newUpsertService(repo).upsert(t.Context(), scraped("aespa (Karina)"), stored)
+	require.NoError(t, err)
+	require.Equal(t, "aespa (Karina)", repo.updated[0].DisplayArtist)
+	require.Equal(t, "aespa (Karina)", rows[0].DisplayArtist)
+	require.Equal(t, before, stored)
+}
+
+func TestUpsertReportsFailedDuplicateDelete(t *testing.T) {
+	day := time.Date(2026, time.May, 1, 0, 0, 0, 0, time.UTC)
+	repo := &mockReleaseRepo{errDelete: errors.New("db down")}
+	stored := []model.Release{
+		{ReleaseID: 1, ArtistID: 1, Title: "A", AlbumName: "A", Date: day},
+		{ReleaseID: 2, ArtistID: 1, Title: "A", AlbumName: "A", Date: day},
+	}
+	rows, found, err := newUpsertService(repo).upsert(t.Context(), &model.Release{ArtistID: 1, Title: "A", AlbumName: "A", Date: day}, stored)
+	require.ErrorIs(t, err, repo.errDelete)
+	require.True(t, found)
+	require.Len(t, rows, 2, "a row that is still in the database stays in memory")
+}
+
+func TestUpsertDropsForeignLinks(t *testing.T) {
+	repo := &mockReleaseRepo{}
+	_, _, err := newUpsertService(repo).upsert(t.Context(), &model.Release{
+		ArtistID: 1, Title: "A", Date: time.Now(), MV: "https://youtube.com.evil.test/watch?v=1", Spotify: "http://open.spotify.com/album/1",
+	}, nil)
+	require.NoError(t, err)
+	require.Empty(t, repo.created[0].MV)
+	require.Empty(t, repo.created[0].Spotify)
+}
+
+func scrapedSeq(rows []scraper.Release, end error) iter.Seq2[scraper.Release, error] {
+	return func(yield func(scraper.Release, error) bool) {
+		for _, r := range rows {
+			if !yield(r, nil) {
+				return
+			}
+		}
+		if end != nil {
+			yield(scraper.Release{}, end)
+		}
+	}
+}
+
+func TestParseReleases(t *testing.T) {
+	day := time.Date(2026, time.May, 1, 0, 0, 0, 0, time.UTC)
+	row := func(name string) scraper.Release {
+		return scraper.Release{Artist: "aespa", Title: name, AlbumName: name, Date: day, SourceURL: "https://x/" + name}
+	}
+	run := func(ctx context.Context, repo *mockReleaseRepo, end error, rows ...scraper.Release) (int, error) {
+		artists := &activeArtists{rows: []model.Artist{{ArtistID: 1, Name: "aespa"}}}
+		svc := NewReleaseService(repo, artists, nil, slog.New(slog.DiscardHandler))
+		return svc.parseReleases(ctx, scrapedSeq(rows, end), day, day)
+	}
+
+	t.Run("a hidden row is not counted", func(t *testing.T) {
+		n, err := run(t.Context(), &mockReleaseRepo{skipCreate: true}, nil, row("One"), row("Two"))
+		require.NoError(t, err)
+		require.Zero(t, n)
+	})
+	t.Run("stored rows are matched", func(t *testing.T) {
+		repo := &mockReleaseRepo{byDateRange: []model.Release{{ReleaseID: 1, ArtistID: 1, DisplayArtist: "aespa", Title: "One", AlbumName: "One", Date: day, SourceURL: "https://x/One"}}}
+		n, err := run(t.Context(), repo, nil, row("One"))
+		require.NoError(t, err)
+		require.Equal(t, 1, n)
+		require.Empty(t, repo.created)
+		require.Empty(t, repo.updated)
+	})
+	t.Run("one failed save does not stop the rest", func(t *testing.T) {
+		down, saved := errors.New("db down"), 0
+		repo := &mockReleaseRepo{errCreate: func(r *model.Release) error {
+			if r.Title == "One" {
+				return down
+			}
+			saved++
+			r.ReleaseID = saved
+			return nil
+		}}
+		n, err := run(t.Context(), repo, nil, row("One"), row("Two"))
+		require.ErrorIs(t, err, down)
+		require.Equal(t, 1, n)
+	})
+	t.Run("invalid data is not a failure", func(t *testing.T) {
+		n, err := run(t.Context(), &mockReleaseRepo{}, nil, scraper.Release{Artist: "aespa", Date: day})
+		require.NoError(t, err)
+		require.Zero(t, n)
+	})
+	t.Run("cancellation is reported", func(t *testing.T) {
+		n, err := run(t.Context(), &mockReleaseRepo{}, context.Canceled, row("One"))
+		require.ErrorIs(t, err, context.Canceled)
+		require.Equal(t, 1, n)
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		_, err = run(ctx, &mockReleaseRepo{}, nil)
+		require.ErrorIs(t, err, context.Canceled)
+	})
+}
+
+type activeArtists struct {
+	model.ArtistRepository
+	rows []model.Artist
+	err  func() error
+}
+
+func (a *activeArtists) GetActive(context.Context) ([]model.Artist, error) {
+	if a.err != nil {
+		return nil, a.err()
+	}
+	return a.rows, nil
+}
+
+func TestParseYearsKeepsEveryError(t *testing.T) {
+	calls := 0
+	artists := &activeArtists{err: func() error { calls++; return fmt.Errorf("failure %d", calls) }}
+	svc := NewReleaseService(&mockReleaseRepo{}, artists, scraper.NewFetcher(nil, slog.New(slog.DiscardHandler)), slog.New(slog.DiscardHandler))
+	_, err := svc.ParseReleasesForYears(t.Context(), []int{2026, 2027})
+	require.ErrorContains(t, err, "year 2026: failed to get artists: failure 1")
+	require.ErrorContains(t, err, "year 2027: failed to get artists: failure 2")
+	require.Equal(t, err.Error(), svc.LastParse().Err)
+
+	_, err = svc.ParseReleasesForYear(t.Context(), "20x6")
+	require.Error(t, err)
+	_, err = svc.ParseReleasesForMonth(t.Context(), "smarch-2026")
+	require.ErrorContains(t, err, "smarch")
+	_, err = svc.GetReleasesForMonth(t.Context(), "smarch", false, false)
+	require.ErrorContains(t, err, "smarch")
+	require.Equal(t, 2, calls)
 }

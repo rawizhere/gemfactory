@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"gemfactory/internal/model"
 	"html"
+	"net/url"
+	"slices"
 	"strings"
 )
 
@@ -109,7 +111,7 @@ func cleanReleaseString(s string) string {
 		changed := false
 		pairs := [][2]string{{"“", "”"}, {"\"", "\""}, {"'", "'"}, {"[", "]"}, {"(", ")"}, {"{", "}"}}
 		for _, p := range pairs {
-			if strings.HasPrefix(s, p[0]) && strings.HasSuffix(s, p[1]) {
+			if len(s) >= len(p[0])+len(p[1]) && strings.HasPrefix(s, p[0]) && strings.HasSuffix(s, p[1]) {
 				s = strings.TrimSpace(s[len(p[0]) : len(s)-len(p[1])])
 				changed = true
 			}
@@ -149,6 +151,21 @@ func CleanReleaseTitle(title string) string {
 	return strings.Join(strings.Fields(title), " ")
 }
 
+var (
+	mvHosts      = []string{"youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com", "youtu.be"}
+	spotifyHosts = []string{"open.spotify.com"}
+)
+
+func linkTo(link string, hosts []string) string {
+	link = strings.TrimSpace(link)
+	u, err := url.Parse(link)
+	if err != nil || u.Scheme != "https" || u.User != nil || !slices.Contains(hosts, strings.ToLower(u.Host)) {
+		return ""
+	}
+	return link
+}
+
+// CleanLink drops links to a YouTube channel, which are not a release video.
 func CleanLink(link string) string {
 	if link == "" {
 		return ""

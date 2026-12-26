@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"gemfactory/internal/model"
 	"html"
+	"maps"
 	"slices"
 	"strings"
 )
@@ -79,8 +80,9 @@ func (s *ArtistService) Import(ctx context.Context, byGender map[model.Gender][]
 	skipped = []string{}
 	seen := make(map[string]bool)
 	var models []model.Artist
-	for gender, names := range byGender {
-		for _, name := range uniqueNames(names) {
+	// A name listed under several genders gets the first one in alphabetical order: female, male, mixed.
+	for _, gender := range slices.Sorted(maps.Keys(byGender)) {
+		for _, name := range uniqueNames(byGender[gender]) {
 			key := strings.ToLower(name)
 			if seen[key] {
 				continue
@@ -106,6 +108,11 @@ type ArtistPatch struct {
 	Gender   *model.Gender
 }
 
+// artistPatcher is a repository that changes only the given columns, so parallel edits of other columns survive.
+type artistPatcher interface {
+	Patch(ctx context.Context, id int, name *string, isActive *bool, gender *model.Gender) (*model.Artist, error)
+}
+
 // Update applies the patch and returns the artist, or nil if there is none with this id.
 func (s *ArtistService) Update(ctx context.Context, id int, patch ArtistPatch) (*model.Artist, error) {
 	artist, err := s.repo.GetByID(ctx, id)
@@ -123,6 +130,9 @@ func (s *ArtistService) Update(ctx context.Context, id int, patch ArtistPatch) (
 			}
 		}
 		artist.Name = *patch.Name
+	}
+	if repo, ok := s.repo.(artistPatcher); ok {
+		return repo.Patch(ctx, id, patch.Name, patch.IsActive, patch.Gender)
 	}
 	if patch.IsActive != nil {
 		artist.IsActive = *patch.IsActive
@@ -198,21 +208,11 @@ func (l ArtistList) HTML() string {
 		names(l.Female), names(l.Male), len(l.Female)+len(l.Male), len(l.Female), len(l.Male))
 }
 
+// GetCounts counts the tracked artists the way ArtistList splits them.
 func (s *ArtistService) GetCounts(ctx context.Context) (femaleCount, maleCount, totalCount int, err error) {
-	artists, err := s.repo.GetActive(ctx)
+	l, err := s.Active(ctx)
 	if err != nil {
-		return 0, 0, 0, fmt.Errorf("failed to get active artists: %w", err)
+		return 0, 0, 0, err
 	}
-
-	for _, artist := range artists {
-		switch artist.Gender {
-		case model.GenderFemale:
-			femaleCount++
-		case model.GenderMale:
-			maleCount++
-		}
-	}
-
-	totalCount = femaleCount + maleCount
-	return femaleCount, maleCount, totalCount, nil
+	return len(l.Female), len(l.Male), len(l.Female) + len(l.Male), nil
 }

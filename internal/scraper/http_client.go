@@ -22,6 +22,7 @@ const uaCooldown = time.Hour
 type HTTPClient struct {
 	client     *http.Client
 	logger     *slog.Logger
+	delay      time.Duration
 	nextAt     time.Time // earliest time the next request may start, guarded by mu
 	mu         sync.Mutex
 	userAgents func(context.Context) []string
@@ -45,6 +46,7 @@ func NewHTTPClient(userAgents func(context.Context) []string, logger *slog.Logge
 	return &HTTPClient{
 		client:     client,
 		logger:     logger,
+		delay:      requestDelay,
 		userAgents: userAgents,
 		badUntil:   make(map[string]time.Time),
 	}
@@ -92,7 +94,6 @@ func (c *HTTPClient) markBad(ua string) {
 // requestDelay spaces requests to kpopofficial.com.
 const requestDelay = 2 * time.Second
 
-// wait blocks until requestDelay has passed since the previous request.
 func (c *HTTPClient) wait(ctx context.Context) error {
 	c.mu.Lock()
 	now := time.Now()
@@ -100,7 +101,7 @@ func (c *HTTPClient) wait(ctx context.Context) error {
 	if c.nextAt.After(now) {
 		start = c.nextAt
 	}
-	c.nextAt = start.Add(requestDelay)
+	c.nextAt = start.Add(c.delay)
 	c.mu.Unlock()
 	select {
 	case <-ctx.Done():
