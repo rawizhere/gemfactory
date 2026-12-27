@@ -26,6 +26,7 @@ func (s *Server) testTranslation(w http.ResponseWriter, r *http.Request) {
 		VideoTitle string `json:"video_title"`
 		Key        string `json:"api_key"`
 		Model      string `json:"model"`
+		Thinking   string `json:"thinking"`
 		Prompt     string `json:"prompt"`
 	}](w, r)
 	if !ok {
@@ -41,6 +42,9 @@ func (s *Server) testTranslation(w http.ResponseWriter, r *http.Request) {
 	}
 	if m := strings.TrimSpace(req.Model); m != "" {
 		tc.Model = m
+	}
+	if th := strings.TrimSpace(req.Thinking); th != "" {
+		tc.Thinking = th
 	}
 	if p := strings.TrimSpace(req.Prompt); p != "" {
 		tc.Prompt = p

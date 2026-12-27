@@ -31,25 +31,27 @@ func TestKeyInvalid(t *testing.T) {
 }
 
 func TestDropOption(t *testing.T) {
-	cfg := baseConfig("system", 0.2)
+	cfg := baseConfig("system", 0.2, "budget0")
 	cfg.ResponseMIMEType = "application/json"
 	cfg.ResponseSchema = &genai.Schema{Type: genai.TypeArray}
 
 	require.False(t, dropOption(cfg, "unrelated bad request"), "unrelated 400 keeps all options")
 	require.NotNil(t, cfg.ThinkingConfig)
 
-	require.True(t, dropOption(cfg, "thinking budget is not supported"))
-	require.Nil(t, cfg.ThinkingConfig, "thinking is dropped when named")
+	require.True(t, dropOption(cfg, "Invalid argument: safety_settings unsupported"))
+	require.Nil(t, cfg.SafetySettings, "named option wins over generic invalid argument")
+	require.NotNil(t, cfg.ThinkingConfig)
+
+	require.True(t, dropOption(cfg, "Request contains an invalid argument."))
+	require.Nil(t, cfg.ThinkingConfig, "generic invalid argument drops thinking only")
 	require.NotNil(t, cfg.ResponseSchema)
 
 	require.True(t, dropOption(cfg, "response_mime_type json schema unsupported"))
 	require.Nil(t, cfg.ResponseSchema)
 	require.Empty(t, cfg.ResponseMIMEType)
 
-	require.True(t, dropOption(cfg, "invalid safety setting"))
-	require.Nil(t, cfg.SafetySettings)
-
 	require.False(t, dropOption(cfg, "thinking schema safety"), "nothing left to drop")
+	require.False(t, dropOption(cfg, "Request contains an invalid argument."), "generic fallback does not drop schema or safety")
 }
 
 func TestBuildTranslateUserMsg(t *testing.T) {

@@ -111,6 +111,7 @@ var (
 	TranslationPrompt        = Key{Name: "TRANSLATION_PROMPT", Def: defaultTranslationPrompt}
 	GeminiAPIKey             = Key{Name: "GEMINI_API_KEY", Masked: true}
 	GeminiModel              = Key{Name: "GEMINI_MODEL", Def: "gemini-3.5-flash-lite"}
+	GeminiThinking           = Key{Name: "GEMINI_THINKING", Def: "default", Options: []string{"default", "minimal", "budget0"}}
 	GrokEnabled              = boolKey("GROK_ENABLED", true)
 	GrokRateLimit            = intKey("GROK_RATE_LIMIT", 3, 1, 1000) // requests per user per minute
 	GrokMaxChars             = intKey("GROK_MAX_CHARS", 3000, 100, 50000)
@@ -134,7 +135,7 @@ var (
 var Editable = []Key{
 	DownloadConcurrency, DownloadRetentionHours, TGFileLimitMB, ClipMaxDurationSeconds, ClipMaxDurationHQSeconds, ClipMaxIntervals,
 	YTDLPProxy, YTDLPCDNStrategy, YTDLPSocketTimeout, YTDLPRetries, ClipCRF, SubsCRF, ClipPreset, ClipAudioBitrate, ClipDeleteStatus,
-	TranslationTimeout, SubsYouTubeOnly, SubsSourcePrefRU, TranslationPrompt, GeminiAPIKey, GeminiModel,
+	TranslationTimeout, SubsYouTubeOnly, SubsSourcePrefRU, TranslationPrompt, GeminiAPIKey, GeminiModel, GeminiThinking,
 	GrokEnabled, GrokRateLimit, GrokMaxChars, GrokPrompt, GrokRetellPrompt, GrokOpinionPrompt,
 	ScraperUserAgents,
 	WidgetClipEnabled, WidgetProgressEnabled, WidgetReleasesEnabled,

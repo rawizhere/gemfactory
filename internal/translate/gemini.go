@@ -31,14 +31,25 @@ func newClient(ctx context.Context, key string, timeout time.Duration) (*genai.C
 	})
 }
 
-// baseConfig disables thinking and safety blocking: subtitles keep the original swearing and need no reasoning.
-func baseConfig(system string, temperature float32) *genai.GenerateContentConfig {
-	budget := int32(0)
+// baseConfig disables safety blocking so subtitles keep original swearing.
+func baseConfig(system string, temperature float32, thinking string) *genai.GenerateContentConfig {
 	return &genai.GenerateContentConfig{
 		SystemInstruction: &genai.Content{Parts: []*genai.Part{genai.NewPartFromText(system)}},
 		Temperature:       &temperature,
-		ThinkingConfig:    &genai.ThinkingConfig{ThinkingBudget: &budget},
+		ThinkingConfig:    thinkingConfig(thinking),
 		SafetySettings:    safetyOff(),
+	}
+}
+
+func thinkingConfig(mode string) *genai.ThinkingConfig {
+	switch mode {
+	case "minimal":
+		return &genai.ThinkingConfig{ThinkingLevel: genai.ThinkingLevelMinimal}
+	case "budget0":
+		budget := int32(0)
+		return &genai.ThinkingConfig{ThinkingBudget: &budget}
+	default:
+		return nil
 	}
 }
 
@@ -97,6 +108,8 @@ func dropOption(cfg *genai.GenerateContentConfig, msg string) bool {
 		cfg.ResponseSchema, cfg.ResponseMIMEType = nil, ""
 	case cfg.SafetySettings != nil && strings.Contains(low, "safety"):
 		cfg.SafetySettings = nil
+	case cfg.ThinkingConfig != nil && (low == "" || strings.Contains(low, "invalid argument")):
+		cfg.ThinkingConfig = nil
 	default:
 		return false
 	}
@@ -164,7 +177,7 @@ func Translate(ctx context.Context, cfg Config, texts []string, targetLang, sour
 		return nil, err
 	}
 
-	gc := baseConfig(translatorRole+"\n"+cfg.Prompt, 0.2)
+	gc := baseConfig(translatorRole+"\n"+cfg.Prompt, 0.2, cfg.Thinking)
 	count := int64(len(texts))
 	gc.ResponseMIMEType = "application/json"
 	gc.ResponseSchema = &genai.Schema{
@@ -194,7 +207,7 @@ func Complete(ctx context.Context, cfg Config, systemPrompt, userMsg string, tem
 	if err != nil {
 		return "", err
 	}
-	gc := baseConfig(systemPrompt, temperature)
+	gc := baseConfig(systemPrompt, temperature, cfg.Thinking)
 	out, err := generate(ctx, client, cfg.Model, gc, userMsg)
 	if err != nil {
 		return "", fmt.Errorf("gemini (%s): %w", cfg.Model, err)

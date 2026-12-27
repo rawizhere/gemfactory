@@ -161,7 +161,7 @@ func (s *Service) Submit(ctx context.Context, req ClipRequest, w Watcher) error 
 func settingsHash(opts EncodeOptions, cfg translate.Config, req ClipRequest) string {
 	h := sha256.New()
 	_, _ = fmt.Fprintf(h, "%q/%q/%q/%d", opts.CRF, opts.Preset, opts.AudioBitrate, opts.MaxFileMB)
-	_, _ = fmt.Fprintf(h, "/%t/%q/%q/%q", cfg.YouTubeOnly, cfg.Model, cfg.Prompt, cfg.SourcePrefRU)
+	_, _ = fmt.Fprintf(h, "/%t/%q/%q/%q/%q", cfg.YouTubeOnly, cfg.Model, cfg.Thinking, cfg.Prompt, cfg.SourcePrefRU)
 	_, _ = fmt.Fprintf(h, "/%t/%t", req.Shorts, req.NoDesc)
 	return fmt.Sprintf("-%x", h.Sum(nil)[:8])
 }
