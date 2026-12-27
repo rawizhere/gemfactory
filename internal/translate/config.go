@@ -17,6 +17,7 @@ type Config struct {
 	YouTubeOnly  bool // use YouTube auto-translate, skip Gemini
 	Key          string
 	Model        string
+	Thinking     string
 	Prompt       string
 	SourcePrefRU []string // preferred source languages when translating into ru
 	Timeout      time.Duration
@@ -40,6 +41,7 @@ func ResolveConfig(ctx context.Context, s *settings.Provider) Config {
 		YouTubeOnly:  s.Bool(ctx, settings.SubsYouTubeOnly),
 		Key:          s.Value(ctx, settings.GeminiAPIKey),
 		Model:        s.Value(ctx, settings.GeminiModel),
+		Thinking:     s.Value(ctx, settings.GeminiThinking),
 		Prompt:       s.Value(ctx, settings.TranslationPrompt),
 		SourcePrefRU: ParseCSV(s.Value(ctx, settings.SubsSourcePrefRU)),
 		Timeout:      parseTimeout(s.Value(ctx, settings.TranslationTimeout)),

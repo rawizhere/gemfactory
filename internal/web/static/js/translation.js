@@ -194,6 +194,10 @@ function renderGeminiCard(root, ctx) {
   card.appendChild(modelSection);
   if (modelsCache) fillCatalog();
 
+  const thinkingSection = el('div', { class: 'pipeline-key-section' });
+  thinkingSection.appendChild(settingCol(ctx, { key: 'GEMINI_THINKING', label: 'Thinking', type: 'select', hint: 'default omits thinkingConfig; use minimal or budget0 if a model thinks too much.' }));
+  card.appendChild(thinkingSection);
+
   root.appendChild(card);
 }
 
@@ -207,6 +211,7 @@ async function runTranslationTest(text, resultEl, btn, ctx) {
     target_lang: 'ru',
     api_key: ctx.editedValue('GEMINI_API_KEY'),
     model: ctx.editedValue('GEMINI_MODEL'),
+    thinking: ctx.editedValue('GEMINI_THINKING'),
     prompt: ctx.editedValue('TRANSLATION_PROMPT'),
   };
 
