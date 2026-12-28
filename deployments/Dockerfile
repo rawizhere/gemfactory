@@ -18,6 +18,7 @@ RUN apk upgrade --no-cache && apk add --no-cache \
     python3 \
     libass \
     font-dejavu \
+    font-noto-cjk \
     nodejs \
     curl
 
