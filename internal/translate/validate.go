@@ -49,7 +49,7 @@ func linePassesTarget(srcLine, line, targetLang string) bool {
 	if contextOnlyCaption(body) || keptNameLine(srcLine, body) {
 		return true
 	}
-	if looksLikePassthrough(srcLine, body) {
+	if looksLikePassthrough(srcLine, body) && (targetLang != "ru" || !inTargetScript(body, targetLang)) {
 		return false
 	}
 
