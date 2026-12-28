@@ -81,6 +81,20 @@ func TestPostSendsWholeTextAndKeepsLineBreaks(t *testing.T) {
 	require.NotContains(t, body, "Russian", "the subtitle prompt must not leak into posts")
 }
 
+func TestPostErrorIncludesRejectedOutput(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"candidates": [{"content": {"parts": [{"text": "Odd Youth realmente é formado por 4 saficas e a Kanie"}]}}]}`))
+	}))
+	defer srv.Close()
+	t.Setenv("GOOGLE_GEMINI_BASE_URL", srv.URL)
+
+	_, err := Post(context.Background(), Config{Key: "test", Model: "m"}, "Odd Youth realmente é formado por 4 saficas e a Kanie", "ru")
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "gemini (m): translation is not in ru:")
+	require.Contains(t, err.Error(), "Odd Youth realmente")
+}
+
 func TestInTargetScript(t *testing.T) {
 	require.False(t, inTargetScript("첫 줄\n둘째 줄 #sooyi", "en"))
 	require.False(t, inTargetScript("ありがとう", "ru"))
