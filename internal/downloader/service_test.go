@@ -95,6 +95,11 @@ func TestUserMessage(t *testing.T) {
 			raw:  "yt-dlp fallback: HTTP Error 429: Too Many Requests",
 			want: "YouTube rate limit reached. Please try again later.",
 		},
+		{
+			name: "tiktok auth required",
+			raw:  "ERROR: [TikTok] 7724030901440613684: This post may not be comfortable for some audiences. Log in for access.",
+			want: "TikTok shows this post only to signed-in users. Add tiktok.com cookies in the web panel and try again.",
+		},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

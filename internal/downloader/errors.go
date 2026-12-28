@@ -13,16 +13,17 @@ type userError string
 func (e userError) Error() string { return string(e) }
 
 const (
-	errNeedCookies     userError = "YouTube requires authentication from this server. Add youtube.com cookies in the web panel and try again."
-	errNoJSRuntime     userError = "No JavaScript runtime (deno/node) available for yt-dlp. Rebuild the image: docker compose build."
-	errSubsNotServed   userError = "Subtitles exist for this video, but YouTube failed to serve them. Please try again later."
-	errNoSubtitles     userError = "This video has no subtitles."
-	errCookiesExpired  userError = "Cookies expired or revoked by YouTube. Export fresh cookies and update them in the web panel."
-	errNeedXCookies    userError = "X shows this post only to signed-in users. Add x.com cookies in the web panel and try again."
-	errPrivate         userError = "Video is private or members-only. Cookies from an authorized account are required."
-	errUnavailable     userError = "Video is unavailable or removed."
-	errRateLimited     userError = "YouTube rate limit reached. Please try again later."
-	errVideoServerDown userError = "YouTube's video server did not respond. Please try again later."
+	errNeedCookies       userError = "YouTube requires authentication from this server. Add youtube.com cookies in the web panel and try again."
+	errNoJSRuntime       userError = "No JavaScript runtime (deno/node) available for yt-dlp. Rebuild the image: docker compose build."
+	errSubsNotServed     userError = "Subtitles exist for this video, but YouTube failed to serve them. Please try again later."
+	errNoSubtitles       userError = "This video has no subtitles."
+	errCookiesExpired    userError = "Cookies expired or revoked by YouTube. Export fresh cookies and update them in the web panel."
+	errNeedXCookies      userError = "X shows this post only to signed-in users. Add x.com cookies in the web panel and try again."
+	errNeedTikTokCookies userError = "TikTok shows this post only to signed-in users. Add tiktok.com cookies in the web panel and try again."
+	errPrivate           userError = "Video is private or members-only. Cookies from an authorized account are required."
+	errUnavailable       userError = "Video is unavailable or removed."
+	errRateLimited       userError = "YouTube rate limit reached. Please try again later."
+	errVideoServerDown   userError = "YouTube's video server did not respond. Please try again later."
 )
 
 var knownFailures = []struct {
@@ -35,6 +36,7 @@ var knownFailures = []struct {
 	{"The page needs to be reloaded", errCookiesExpired},
 	{"NSFW tweet requires authentication", errNeedXCookies},
 	{"protected tweet", errNeedXCookies},
+	{"This post may not be comfortable for some audiences", errNeedTikTokCookies},
 	{"Private video", errPrivate},
 	{"members-only", errPrivate},
 	{"Join this channel", errPrivate},

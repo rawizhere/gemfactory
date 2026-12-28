@@ -9,6 +9,13 @@
       "async": false
     },
     {
+      "name": "Dev",
+      "command": "docker compose --env-file .env.test -f deployments/docker-compose.dev.yml up --build",
+      "icon": "play",
+      "stopOnSettle": true,
+      "previewUrl": "http://127.0.0.1:9095"
+    },
+    {
       "name": "Test",
       "command": "go test ./...",
       "icon": "test"
@@ -17,6 +24,11 @@
       "name": "Vet",
       "command": "go vet ./...",
       "icon": "lint"
+    },
+    {
+      "name": "Build",
+      "command": "go build -o bin/gemfactory ./cmd/bot",
+      "icon": "build"
     }
   ]
 }
