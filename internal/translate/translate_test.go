@@ -95,7 +95,9 @@ func TestLinePassesTargetDroppedAndNames(t *testing.T) {
 	require.True(t, linePassesTarget("트와이스!", "TWICE!", "ru"), "group name kept in Latin")
 	require.True(t, linePassesTarget("MBTI?", "MBTI?", "ru"), "acronym kept in Latin")
 	require.True(t, linePassesTarget("aespa", "aespa", "ru"), "single lowercase name unchanged")
+	require.True(t, linePassesTarget("Hi, Wonyoung!", "Wonyoung, привет!", "ru"), "Latin name inside a translated line")
 	require.False(t, linePassesTarget("Thank you so much", "Thank you so much", "ru"), "untranslated sentence must fail")
+	require.False(t, linePassesTarget("Thank you so much, Kanie", "Thank you so much, Кани", "ru"), "one Cyrillic word does not make a translation")
 }
 
 func TestTextLooksTarget(t *testing.T) {

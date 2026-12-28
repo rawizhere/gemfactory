@@ -1,0 +1,1 @@
+-- The previous prompt is not restored: it may have been edited in the web panel.
