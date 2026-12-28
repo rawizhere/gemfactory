@@ -7,7 +7,7 @@ Telegram bot for tracking music releases and downloading media clips.
 - **Auto-Updates**: Keeps the release calendar up to date in the background.
 - **Media Downloader**: Download video clips, GIFs, MP3 audio, and translated subtitles via yt-dlp.
 - **Subtitle Translation**: Subtitle translation via Gemini, with YouTube auto-translate as the fallback.
-- **Web Admin Panel**: Web UI to manage artists, releases, scraper settings, and translation settings.
+- **Web Admin Panel**: Web UI to manage artists, releases, cookies, scraper settings, and translation settings.
 - **Dynamic Configuration**: Settings are stored in DB and updated in real-time.
 
 ## Commands
@@ -69,6 +69,14 @@ gemfactory/
    ```bash
    docker compose --env-file .env -f deployments/docker-compose.yml up -d
    ```
+
+For local development (also used by the `Dev` script in `t3.json`), create `.env.test` from `env.example` and run:
+```bash
+docker compose --env-file .env.test -f deployments/docker-compose.dev.yml up --build
+```
+The web panel listens on `http://127.0.0.1:9095`.
+
+If YouTube, X, TikTok, or Instagram asks for login, open the **Cookies** tab in the web panel and paste a Netscape `cookies.txt` export. Domains are grouped automatically, and no restart is needed.
 
 ## License
 MIT
