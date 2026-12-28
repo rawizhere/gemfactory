@@ -270,8 +270,14 @@ export function render(root, ctx) {
   renderGeminiCard(root, ctx);
   ctx.renderTextEditor(root, {
     key: 'TRANSLATION_PROMPT',
-    title: 'Translation Prompt',
+    title: 'Subtitle Translation Prompt',
     desc: 'System prompt sent to Gemini with every subtitle translation.',
+    collapsed: true,
+  });
+  ctx.renderTextEditor(root, {
+    key: 'POST_TRANSLATION_PROMPT',
+    title: 'Post Translation Prompt',
+    desc: 'System prompt sent to Gemini when translating X post captions.',
     collapsed: true,
   });
   renderTestCard(root, ctx);

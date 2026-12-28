@@ -19,6 +19,7 @@ type Config struct {
 	Model        string
 	Thinking     string
 	Prompt       string
+	PostPrompt   string
 	SourcePrefRU []string // preferred source languages when translating into ru
 	Timeout      time.Duration
 }
@@ -43,6 +44,7 @@ func ResolveConfig(ctx context.Context, s *settings.Provider) Config {
 		Model:        s.Value(ctx, settings.GeminiModel),
 		Thinking:     s.Value(ctx, settings.GeminiThinking),
 		Prompt:       s.Value(ctx, settings.TranslationPrompt),
+		PostPrompt:   s.Value(ctx, settings.PostTranslationPrompt),
 		SourcePrefRU: ParseCSV(s.Value(ctx, settings.SubsSourcePrefRU)),
 		Timeout:      parseTimeout(s.Value(ctx, settings.TranslationTimeout)),
 	}

@@ -2,6 +2,7 @@ package downloader
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -155,7 +156,10 @@ func (s *Service) postResult(ctx context.Context, j *job, manifestPath string, m
 	if lang == "" || m.TweetText == "" {
 		return res
 	}
-	if text := m.TranslationsByLang[lang]; text != "" {
+	cfg := translate.ResolveConfig(ctx, s.cfg)
+	sum := sha256.Sum256([]byte(cfg.PostPrompt))
+	cacheKey := fmt.Sprintf("%s:%x", lang, sum[:8])
+	if text := m.TranslationsByLang[cacheKey]; text != "" {
 		res.Caption = formatPostCaption(text)
 		return res
 	}
@@ -163,7 +167,6 @@ func (s *Service) postResult(ctx context.Context, j *job, manifestPath string, m
 	s.setStage(j, StageTranslate, lang)
 	ctx, cancel := context.WithTimeout(ctx, captionTranslateTimeout)
 	defer cancel()
-	cfg := translate.ResolveConfig(ctx, s.cfg)
 	text, err := s.translatePost(ctx, cfg, m.TweetText, lang)
 	if err != nil {
 		s.logger.Warn("caption translation failed, keeping the original", slog.String("job", j.id), slog.Any("error", err))
@@ -174,7 +177,7 @@ func (s *Service) postResult(ctx context.Context, j *job, manifestPath string, m
 	if m.TranslationsByLang == nil {
 		m.TranslationsByLang = map[string]string{}
 	}
-	m.TranslationsByLang[lang] = text
+	m.TranslationsByLang[cacheKey] = text
 	m.save(manifestPath)
 	res.Caption = formatPostCaption(text)
 	return res

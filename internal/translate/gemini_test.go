@@ -73,10 +73,11 @@ func TestPostSendsWholeTextAndKeepsLineBreaks(t *testing.T) {
 	defer srv.Close()
 	t.Setenv("GOOGLE_GEMINI_BASE_URL", srv.URL)
 
-	out, err := Post(context.Background(), Config{Key: "test", Model: "m", Prompt: "Target: Russian subtitles"}, "첫 줄\n\n둘째 줄", "en")
+	out, err := Post(context.Background(), Config{Key: "test", Model: "m", Prompt: "Target: Russian subtitles", PostPrompt: "Custom post prompt"}, "첫 줄\n\n둘째 줄", "en")
 	require.NoError(t, err)
 	require.Equal(t, "First\n\nSecond", out)
 	require.Contains(t, body, `첫 줄\n\n둘째 줄`)
+	require.Contains(t, body, "Custom post prompt")
 	require.Contains(t, body, "English")
 	require.NotContains(t, body, "Russian", "the subtitle prompt must not leak into posts")
 }
