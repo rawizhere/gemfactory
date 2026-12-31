@@ -107,14 +107,10 @@ func (w *lineWriter) Write(p []byte) (int, error) {
 }
 
 func (w *lineWriter) flush() {
-	w.emit(w.buf)
-	w.buf = w.buf[:0]
-}
-
-func (w *lineWriter) emit(b []byte) {
-	if s := strings.TrimSpace(string(b)); s != "" {
+	if s := strings.TrimSpace(w.buf.String()); s != "" {
 		w.line(s)
 	}
+	w.buf = w.buf[:0]
 }
 
 func EnsureYTDLP() error {
@@ -148,40 +144,32 @@ func updateToNightly(parent context.Context) {
 	}
 }
 
-func (y *ytdlp) writeInfo(ctx context.Context, url, base, cookie string) error {
-	src, parseErr := ParseMediaURL(url)
-	if parseErr != nil {
-		return parseErr
+// runURL is the only way a URL reaches yt-dlp: canonical and after "--", so it can never be read as an option.
+func (y *ytdlp) runURL(ctx context.Context, r ytdlpRun, url string) ([]byte, string, error) {
+	src, err := ParseMediaURL(url)
+	if err != nil {
+		return nil, "", err
 	}
-	url = src.CanonicalURL
+	r.args = append(r.args, "--", src.CanonicalURL)
+	return y.run(ctx, r)
+}
 
-	args := append(y.baseArgs(ctx, cookie), "--write-info-json", "--skip-download", "-o", base, "--", url)
-	_, _, err := y.run(ctx, ytdlpRun{args: args})
+func (y *ytdlp) writeInfo(ctx context.Context, url, base, cookie string) error {
+	args := append(y.baseArgs(ctx, cookie), "--write-info-json", "--skip-download", "-o", base)
+	_, _, err := y.runURL(ctx, ytdlpRun{args: args}, url)
 	return err
 }
 
 func (y *ytdlp) infoJSON(ctx context.Context, url, cookie string, extra ...string) ([]byte, error) {
-	src, parseErr := ParseMediaURL(url)
-	if parseErr != nil {
-		return nil, parseErr
-	}
-	url = src.CanonicalURL
-
-	args := append(append(y.baseArgs(ctx, cookie), extra...), "-J", "--", url)
-	out, _, err := y.run(ctx, ytdlpRun{args: args})
+	args := append(append(y.baseArgs(ctx, cookie), extra...), "-J")
+	out, _, err := y.runURL(ctx, ytdlpRun{args: args}, url)
 	return out, err
 }
 
 func (y *ytdlp) savePages(ctx context.Context, url, dir, cookie string) error {
-	src, parseErr := ParseMediaURL(url)
-	if parseErr != nil {
-		return parseErr
-	}
-	url = src.CanonicalURL
-
 	// Without --use-extractors yt-dlp would also follow links found in the post.
-	args := append(y.baseArgs(ctx, cookie), "--ignore-no-formats-error", "--write-pages", "--use-extractors", "twitter", "-J", "--", url)
-	_, _, err := y.run(ctx, ytdlpRun{args: args, dir: dir})
+	args := append(y.baseArgs(ctx, cookie), "--ignore-no-formats-error", "--write-pages", "--use-extractors", "twitter", "-J")
+	_, _, err := y.runURL(ctx, ytdlpRun{args: args, dir: dir}, url)
 	return err
 }
 
@@ -205,21 +193,14 @@ func (y *ytdlp) downloadPostVideo(ctx context.Context, info json.RawMessage, bas
 const subtitleDownloadAttempts = 2
 
 func (y *ytdlp) subtitles(ctx context.Context, url, lang, base, cookie string) error {
-	src, parseErr := ParseMediaURL(url)
-	if parseErr != nil {
-		return parseErr
-	}
-	url = src.CanonicalURL
-
 	args := append(y.baseArgs(ctx, cookie),
 		"--write-sub",
 		"--sub-lang", lang,
 		"--sub-format", "vtt",
 		"--skip-download",
 		"-o", base,
-		"--", url,
 	)
-	_, _, err := y.run(ctx, ytdlpRun{args: args})
+	_, _, err := y.runURL(ctx, ytdlpRun{args: args}, url)
 	return err
 }
 
@@ -230,7 +211,6 @@ type dlOpts struct {
 	out, cookie    string
 	startMs, endMs float64
 	vertical       bool
-	infoPath       string
 	onProgress     func(ProgressUpdate)
 
 	otherClients bool
@@ -249,7 +229,7 @@ func (y *ytdlp) download(ctx context.Context, o dlOpts) error {
 	if errors.Is(err, errIncompleteStream) {
 		y.logger.Warn("incomplete stream detected, retrying with fallback fetch strategy", slog.String("url", o.req.URL), slog.Any("error", err))
 		_ = os.Remove(o.out)
-		o.otherClients, o.infoPath, o.info = true, "", nil
+		o.otherClients, o.info = true, nil
 		err = y.downloadViaCDN(ctx, o)
 	}
 	return err
@@ -298,21 +278,18 @@ func (y *ytdlp) downloadOnce(ctx context.Context, o dlOpts) error {
 	}
 	baseOut := strings.TrimSuffix(o.out, filepath.Ext(o.out))
 	args = append(args, "-o", baseOut+".%(ext)s")
+	run := y.run
 	if o.loadInfo != "" {
 		args = append(args, "--load-info-json", o.loadInfo)
 	} else {
-		src, err := ParseMediaURL(o.req.URL)
-		if err != nil {
-			return err
-		}
-		args = append(args, "--", src.CanonicalURL)
+		run = func(ctx context.Context, r ytdlpRun) ([]byte, string, error) { return y.runURL(ctx, r, o.req.URL) }
 	}
 
 	y.logger.Info("yt-dlp download starting",
 		slog.String("url", o.req.URL),
 		slog.Bool("sections", expectedMs > 0),
 		slog.String("format", format))
-	_, stderr, err := y.run(ctx, ytdlpRun{args: args, onLine: func(line string) bool {
+	_, stderr, err := run(ctx, ytdlpRun{args: args, onLine: func(line string) bool {
 		upd, ok := parseYTDLPProgress(line)
 		if !ok {
 			upd, ok = parseSectionProgress(line, expectedMs)
@@ -441,8 +418,6 @@ func formatSelector(quality string, hq, shorts, audioOnly, vertical bool) string
 		return "bestvideo[vcodec^=avc1]+bestaudio[acodec^=mp4a]/bestvideo[ext=mp4]+bestaudio[ext=m4a]/bestvideo+bestaudio/best"
 	case hq:
 		return fmt.Sprintf("bestvideo[%s<=1440]+bestaudio/best[%s<=1440]", dim, dim)
-	case quality == "720p" || quality == "720":
-		return fmt.Sprintf("bestvideo[%s<=720]+bestaudio/best[%s<=720]", dim, dim)
 	default:
 		maxHeight := 1080
 		if q, err := strconv.Atoi(strings.TrimSuffix(quality, "p")); err == nil && q > 0 {

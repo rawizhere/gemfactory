@@ -165,11 +165,6 @@ func (y *ytdlp) videoInfo(ctx context.Context, o dlOpts) (data []byte, cached bo
 	if len(o.info) > 0 {
 		return o.info, true, nil
 	}
-	if o.infoPath != "" {
-		if data, err := os.ReadFile(o.infoPath); err == nil && json.Valid(data) {
-			return data, true, nil
-		}
-	}
 	var extra []string
 	if o.otherClients {
 		extra = fallbackFetchArgs()
@@ -253,7 +248,7 @@ func (y *ytdlp) downloadFallbackFirst(ctx context.Context, o dlOpts) error {
 	err = y.downloadWithInfoJSON(ctx, o, rawJSON)
 	if err != nil && cached && ctx.Err() == nil && !errors.Is(err, errIncompleteStream) && !permanent(err) {
 		y.logger.Warn("download from the saved info json failed, asking YouTube again", slog.String("url", o.req.URL), slog.Any("error", err))
-		o.infoPath, o.info = "", nil
+		o.info = nil
 		return y.downloadFallbackFirst(ctx, o)
 	}
 	return err
@@ -275,7 +270,7 @@ func (y *ytdlp) downloadWithFallbackCDN(ctx context.Context, o dlOpts, origErr e
 		err = y.tryFallbackCDNs(ctx, o, rawJSON, candidates)
 	}
 	if err != nil && cached && ctx.Err() == nil && !errors.Is(err, errIncompleteStream) && !permanent(err) {
-		o.infoPath, o.info = "", nil // the saved URLs may have expired, so ask YouTube for new ones
+		o.info = nil // the saved URLs may have expired, so ask YouTube for new ones
 		return y.downloadWithFallbackCDN(ctx, o, origErr)
 	}
 	return err

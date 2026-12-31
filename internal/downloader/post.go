@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"hash/maphash"
 	"html"
@@ -69,9 +68,11 @@ func (s *Service) producePost(ctx context.Context, j *job) (Result, error) {
 
 	dir := s.workbenchDir(j.videoID)
 	manifestPath := filepath.Join(dir, j.videoID+"_post.json")
-	isTweet := tweetID(j.req.URL) != ""
+	id := tweetID(j.req.URL)
+	isTweet := id != ""
 	m, media := readPostManifest(manifestPath)
-	if m != nil && (!isTweet || !m.predatesTweetText()) {
+	// A tweet manifest from before captions were translated has no tweet text, so it is fetched again.
+	if m != nil && (!isTweet || m.TweetText != "" || m.Caption == "") {
 		s.logger.Info("post cache hit", slog.String("job", j.id))
 		s.update(j, func(st *JobState) { st.Title, st.Hashtags = m.Title, m.Tags })
 		return s.postResult(ctx, j, manifestPath, m, media), nil
@@ -84,12 +85,17 @@ func (s *Service) producePost(ctx context.Context, j *job) (Result, error) {
 		defer cleanup()
 	}
 
-	src, err := s.fetchPostSource(ctx, j.req.URL, cookieFile)
+	var src *postSource
+	if isTweet {
+		src, err = s.fetchTweet(ctx, id, j.req.URL, cookieFile)
+	} else {
+		src, err = s.fetchInstagramPost(ctx, j.req.URL, cookieFile)
+	}
 	if err != nil {
 		return Result{}, fmt.Errorf("post lookup failed: %w", err)
 	}
 	if len(src.items) == 0 {
-		return Result{}, errors.New("post has no photos or videos")
+		return Result{}, errEmptyPost
 	}
 
 	meta := &SourceMeta{Description: src.text, Tags: textHashtags(src.text)}
@@ -120,7 +126,7 @@ func (s *Service) producePost(ctx context.Context, j *job) (Result, error) {
 		if it.video {
 			// Same output contract as TikTok/Shorts: H.264/AAC mp4 within the size budget.
 			s.setStage(j, StageReencode, "")
-			if p, err = s.ReencodeWithSubs(ctx, p, "", false, 0, nil); err != nil {
+			if p, err = s.ReencodeWithSubs(ctx, p, "", false, 0, nil, nil); err != nil {
 				return Result{}, fmt.Errorf("re-encode failed: %w", err)
 			}
 			if err := checkFileSize(p, limit); err != nil {
@@ -245,21 +251,10 @@ func newPostManifest(title string, tags []string, caption string, media []PostMe
 	return m
 }
 
-func (m *postManifest) predatesTweetText() bool {
-	return m.TweetText == "" && m.Caption != ""
-}
-
 func (m *postManifest) save(p string) {
 	if data, err := json.Marshal(m); err == nil {
 		_ = os.WriteFile(p, data, 0644)
 	}
-}
-
-func (s *Service) fetchPostSource(ctx context.Context, rawURL, cookieFile string) (*postSource, error) {
-	if id := tweetID(rawURL); id != "" {
-		return s.fetchTweet(ctx, id, rawURL, cookieFile)
-	}
-	return s.fetchInstagramPost(ctx, rawURL, cookieFile)
 }
 
 // tweet is the part of X's GraphQL post object that the bot uses.
@@ -324,7 +319,7 @@ func (s *Service) fetchTweet(ctx context.Context, id, rawURL, cookieFile string)
 	if runErr != nil {
 		return nil, runErr
 	}
-	return nil, fmt.Errorf("no data from X: the post is deleted or hidden")
+	return nil, errNoTweet
 }
 
 // findTweet returns the post with the given ID from anywhere in an X API response, or nil.

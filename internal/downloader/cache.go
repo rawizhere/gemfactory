@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"syscall"
 	"time"
 
@@ -139,22 +140,12 @@ func (s *Service) CleanupOnce(ctx context.Context) (int, int64) {
 	// Prune completed in-memory jobs to bound memory usage.
 	s.mu.Lock()
 	if len(s.jobs) > 100 {
-		newJobs := make(map[string]*job)
-		var newOrder []string
-		keepStart := len(s.order) - 50
-		if keepStart < 0 {
-			keepStart = 0
-		}
-		for i, id := range s.order {
-			if j, ok := s.jobs[id]; ok {
-				if j.status == statusRunning || i >= keepStart {
-					newJobs[id] = j
-					newOrder = append(newOrder, id)
-				}
+		for _, id := range s.order[:max(len(s.order)-50, 0)] {
+			if j, ok := s.jobs[id]; ok && j.status != statusRunning {
+				delete(s.jobs, id)
 			}
 		}
-		s.jobs = newJobs
-		s.order = newOrder
+		s.order = slices.DeleteFunc(s.order, func(id string) bool { return s.jobs[id] == nil })
 	}
 	s.mu.Unlock()
 
