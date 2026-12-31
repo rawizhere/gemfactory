@@ -268,17 +268,9 @@ func (s *Service) produceClip(ctx context.Context, j *job) (Result, error) {
 	}
 
 	baseTitle, altTitle := displayTitleParts(meta)
-	writeCacheMarker(c.path, cacheMarker{
-		Title:       baseTitle,
-		AltTitle:    altTitle,
-		Tags:        HashtagsNotInTitle(meta),
-		Translation: translation,
-	})
-	var caption string
-	if j.req.Shorts && j.req.Full() && !j.req.NoDesc {
-		caption = FormatCaption(DisplayTitle(meta), CaptionHashtags(meta))
-	}
-	return clipResult(c.path, caption), nil
+	tags := HashtagsNotInTitle(meta)
+	writeCacheMarker(c.path, cacheMarker{Title: baseTitle, AltTitle: altTitle, Tags: tags, Translation: translation})
+	return clipResult(j.req, c.path, DisplayTitle(meta), tags), nil
 }
 
 type clipJob struct {
@@ -372,7 +364,12 @@ func (s *Service) makeSegment(ctx context.Context, c *clipJob) (translation stri
 	return translation, os.Rename(final, c.path)
 }
 
-func clipResult(path, caption string) Result {
+// clipResult captions a whole short with its title and first five hashtags.
+func clipResult(req ClipRequest, path, title string, tags []string) Result {
+	var caption string
+	if req.Shorts && req.Full() && !req.NoDesc {
+		caption = FormatCaption(title, tags[:min(len(tags), 5)])
+	}
 	return Result{Media: []PostMedia{{Path: path, Video: filepath.Ext(path) != ".mp3"}}, Caption: caption}
 }
 
@@ -411,11 +408,7 @@ func (s *Service) cachedResult(ctx context.Context, j *job, clipPath string, mar
 	s.update(j, func(st *JobState) {
 		st.Title, st.Hashtags, st.Translator = title, marker.Tags, marker.Translation
 	})
-	caption := ""
-	if j.req.Shorts && j.req.Full() && !j.req.NoDesc {
-		caption = FormatCaption(title, marker.Tags[:min(len(marker.Tags), 5)])
-	}
-	return clipResult(clipPath, caption), nil
+	return clipResult(j.req, clipPath, title, marker.Tags), nil
 }
 
 func (s *Service) workbenchDir(videoID string) string {
