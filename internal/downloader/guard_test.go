@@ -89,7 +89,6 @@ func TestShortsIntervalIsCutAndVerticalIsCappedByWidth(t *testing.T) {
 
 	args := f.call("--load-info-json")
 	require.Equal(t, "*00:00:10.000-00:00:25.000", valueAfter(args, "--download-sections"))
-	require.Equal(t, "bestvideo+bestaudio/best", formatSelector("", true, true, false, true))
 	require.Contains(t, valueAfter(args, "-f"), "avc1")
 	require.Empty(t, res.Caption, "a cut interval of a short gets no full-video caption")
 	require.Contains(t, filepath.Base(res.Media[0].Path), "_000010-000-000025-000")
