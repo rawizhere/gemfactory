@@ -84,6 +84,9 @@ func (s *subtitles) translate(ctx context.Context, cfg translate.Config, title s
 	if err == nil {
 		return provider, nil
 	}
+	if ctx.Err() != nil {
+		return "", ctx.Err()
+	}
 	var lines []string
 	if rejected, ok := errors.AsType[*translate.RejectedError](err); ok {
 		lines = rejected.Lines[:min(len(rejected.Lines), 5)]

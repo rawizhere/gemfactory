@@ -135,6 +135,13 @@ func TestSubsBothTranslationsFailedMessage(t *testing.T) {
 	r.onTranslate = func(string) { cancel() }
 	_, _, err = s.subs.forClip(ctx, meta, r)
 	require.Equal(t, "Download cancelled.", userMessage(err))
+
+	ctx, cancel = context.WithCancel(context.Background())
+	s, meta, r = subsFixture(t, "ru")
+	require.NoError(t, os.WriteFile(filepath.Join(r.dir, "fullsubs_"+subsVID+".en-ru.vtt"), []byte(oneCue("Привет")), 0o600))
+	r.onTranslate = func(string) { cancel() }
+	_, _, err = s.subs.forClip(ctx, meta, r)
+	require.ErrorIs(t, err, context.Canceled, "a cached auto-translation must not hide the cancel")
 }
 
 func TestSubsFetchErrorNamesBothPaths(t *testing.T) {
