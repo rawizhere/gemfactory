@@ -35,14 +35,14 @@ const (
 	maxPageBytes  = 64 << 20
 )
 
-// AlbumPages yields the posts published between after and before one page at a time, so only one page is in memory.
+// AlbumPages yields the posts published after the given time one page at a time, so only one page is in memory.
 // An error ends the sequence.
-func (c *HTTPClient) AlbumPages(ctx context.Context, after, before time.Time) iter.Seq2[[]AlbumPost, error] {
+func (c *HTTPClient) AlbumPages(ctx context.Context, after time.Time) iter.Seq2[[]AlbumPost, error] {
 	return func(yield func([]AlbumPost, error) bool) {
 		// WordPress.com edge cache answers a repeated URL with a stale copy, a per-run param forces a fresh one
 		bust := strconv.FormatInt(time.Now().Unix(), 10)
 		for page := 1; ; page++ {
-			posts, last, err := c.albumPage(ctx, after, before, page, bust)
+			posts, last, err := c.albumPage(ctx, after, page, bust)
 			if err != nil {
 				yield(nil, err)
 				return
@@ -54,15 +54,12 @@ func (c *HTTPClient) AlbumPages(ctx context.Context, after, before time.Time) it
 	}
 }
 
-func (c *HTTPClient) albumPage(ctx context.Context, after, before time.Time, page int, bust string) (posts []AlbumPost, last bool, err error) {
+func (c *HTTPClient) albumPage(ctx context.Context, after time.Time, page int, bust string) (posts []AlbumPost, last bool, err error) {
 	q := url.Values{}
 	q.Set("per_page", strconv.Itoa(albumsPerPage))
 	q.Set("page", strconv.Itoa(page))
 	if !after.IsZero() {
 		q.Set("after", after.Format(time.RFC3339))
-	}
-	if !before.IsZero() {
-		q.Set("before", before.Format(time.RFC3339))
 	}
 	q.Set("_fields", "link,title,content")
 	q.Set("_", bust)
@@ -94,30 +91,24 @@ func (c *HTTPClient) albumPage(ctx context.Context, after, before time.Time, pag
 	return posts, totalPages > 0 && page >= totalPages || len(posts) < albumsPerPage, nil
 }
 
-func monthWindow(month, year string) (time.Time, time.Time, error) {
+// Pages appear before the release date, and old releases get theirs months later, so only the start is bounded.
+func monthStart(month, year string) (time.Time, error) {
 	m := model.MonthNumber(month)
 	if m == 0 {
-		return time.Time{}, time.Time{}, fmt.Errorf("invalid month: %q", strings.TrimSpace(month))
+		return time.Time{}, fmt.Errorf("invalid month: %q", strings.TrimSpace(month))
 	}
 	y, err := strconv.Atoi(strings.TrimSpace(year))
 	if err != nil || y <= 0 {
-		return time.Time{}, time.Time{}, fmt.Errorf("invalid year: %q", year)
+		return time.Time{}, fmt.Errorf("invalid year: %q", year)
 	}
-
-	start := time.Date(y, time.Month(m), 1, 0, 0, 0, 0, time.UTC)
-	end := start.AddDate(0, 1, -1)
-	const pad = 60 * 24 * time.Hour
-	return start.Add(-pad), end.Add(pad), nil
+	return time.Date(y, time.Month(m), 1, 0, 0, 0, 0, time.UTC).AddDate(0, 0, -60), nil
 }
 
-func yearWindow(year string) (time.Time, time.Time, error) {
+func yearStart(year string) (time.Time, error) {
 	y, err := strconv.Atoi(strings.TrimSpace(year))
 	if err != nil || y <= 0 {
-		return time.Time{}, time.Time{}, fmt.Errorf("invalid year: %q", year)
+		return time.Time{}, fmt.Errorf("invalid year: %q", year)
 	}
-
-	start := time.Date(y, time.January, 1, 0, 0, 0, 0, time.UTC)
-	end := time.Date(y, time.December, 31, 23, 59, 59, 0, time.UTC)
-	// posts appear up to two months before release, so January releases need a long lookback
-	return start.AddDate(0, 0, -90), end.AddDate(0, 0, 60), nil
+	// January releases need a longer lookback
+	return time.Date(y, time.January, 1, 0, 0, 0, 0, time.UTC).AddDate(0, 0, -90), nil
 }

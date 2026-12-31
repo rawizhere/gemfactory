@@ -46,7 +46,7 @@ func fullPage(t *testing.T) string {
 func TestAlbumPagesEndOnlyOnInvalidPageNumber(t *testing.T) {
 	full := fullPage(t)
 	collect := func(s pageServer) (n int, err error) {
-		for posts, err := range newTestFetcher(s).httpClient.AlbumPages(t.Context(), time.Time{}, time.Time{}) {
+		for posts, err := range newTestFetcher(s).httpClient.AlbumPages(t.Context(), time.Time{}) {
 			if err != nil {
 				return n, err
 			}

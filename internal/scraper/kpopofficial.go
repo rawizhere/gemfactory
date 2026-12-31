@@ -21,29 +21,29 @@ var dateRegex = regexp.MustCompile(`(?i)(January|February|March|April|May|June|J
 
 func (f *Fetcher) ParseMonth(ctx context.Context, month, year string) iter.Seq2[Release, error] {
 	return func(yield func(Release, error) bool) {
-		after, before, err := monthWindow(month, year)
+		after, err := monthStart(month, year)
 		if err != nil {
 			yield(Release{}, err)
 			return
 		}
-		f.parseRESTWindow(ctx, after, before, month, year, yield)
+		f.parseSince(ctx, after, month, year, yield)
 	}
 }
 
 func (f *Fetcher) ParseYear(ctx context.Context, year string) iter.Seq2[Release, error] {
 	return func(yield func(Release, error) bool) {
-		after, before, err := yearWindow(year)
+		after, err := yearStart(year)
 		if err != nil {
 			yield(Release{}, err)
 			return
 		}
-		f.parseRESTWindow(ctx, after, before, "", year, yield)
+		f.parseSince(ctx, after, "", year, yield)
 	}
 }
 
-func (f *Fetcher) parseRESTWindow(ctx context.Context, after, before time.Time, month, year string, yield func(Release, error) bool) {
+func (f *Fetcher) parseSince(ctx context.Context, after time.Time, month, year string, yield func(Release, error) bool) {
 	total := 0
-	for posts, err := range f.httpClient.AlbumPages(ctx, after, before) {
+	for posts, err := range f.httpClient.AlbumPages(ctx, after) {
 		if err != nil {
 			f.logger.Warn("REST album fetch failed", slog.Any("error", err))
 			yield(Release{}, err)

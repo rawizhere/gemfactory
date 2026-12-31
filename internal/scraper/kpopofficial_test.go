@@ -345,19 +345,11 @@ func newTestDoc(html string) (*goquery.Document, error) {
 	return goquery.NewDocumentFromReader(strings.NewReader(html))
 }
 
-func TestMonthAndYearWindow(t *testing.T) {
-	after, before, err := monthWindow("May", "2024")
-	require.NoError(t, err, "unexpected error for valid month")
-	require.False(t, after.After(before), "after %v should be before %v", after, before)
-
-	_, _, err = monthWindow("InvalidMonth", "2024")
-	require.Error(t, err, "expected error for invalid month")
-	_, _, err = monthWindow("May", "-1")
-	require.Error(t, err, "expected error for invalid year")
-
-	yAfter, yBefore, err := yearWindow("2024")
-	require.NoError(t, err, "unexpected error for valid year")
-	require.False(t, yAfter.After(yBefore), "year after %v should be before %v", yAfter, yBefore)
-	_, _, err = yearWindow("invalid")
-	require.Error(t, err, "expected error for invalid year")
+func TestPublishedAfterRejectsBadInput(t *testing.T) {
+	_, err := monthStart("InvalidMonth", "2024")
+	require.Error(t, err)
+	_, err = monthStart("May", "-1")
+	require.Error(t, err)
+	_, err = yearStart("invalid")
+	require.Error(t, err)
 }
