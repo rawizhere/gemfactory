@@ -71,23 +71,15 @@ func (r *Router) RegisterRoutes(bh *th.BotHandler) {
 	bh.Handle(r.handleLinks, th.AnyMessage())
 
 	kb := h.User.Keyboard
-	callbackRoutes := []struct {
-		predicate th.Predicate
-		handler   th.CallbackQueryHandler
-	}{
-		{th.CallbackDataPrefix("month_"), func(ctx *th.Context, q telego.CallbackQuery) error {
-			return h.User.HandleMonthCallback(ctx, &q)
-		}},
-		{th.CallbackDataEqual("show_all_months"), func(ctx *th.Context, q telego.CallbackQuery) error {
-			return kb.HandleAllMonthsCallback(ctx, &q)
-		}},
-		{th.CallbackDataEqual("back_to_main"), func(ctx *th.Context, q telego.CallbackQuery) error {
-			return kb.HandleMainCallback(ctx, &q)
-		}},
-	}
-	for _, route := range callbackRoutes {
-		bh.HandleCallbackQuery(route.handler, route.predicate)
-	}
+	bh.HandleCallbackQuery(func(ctx *th.Context, q telego.CallbackQuery) error {
+		return h.User.HandleMonthCallback(ctx, &q)
+	}, th.CallbackDataPrefix("month_"))
+	bh.HandleCallbackQuery(func(ctx *th.Context, q telego.CallbackQuery) error {
+		return kb.HandleAllMonthsCallback(ctx, &q)
+	}, th.CallbackDataEqual("show_all_months"))
+	bh.HandleCallbackQuery(func(ctx *th.Context, q telego.CallbackQuery) error {
+		return kb.HandleMainCallback(ctx, &q)
+	}, th.CallbackDataEqual("back_to_main"))
 
 	bh.HandleWidgetQuery(func(ctx *th.Context, q telego.WidgetQuery) error {
 		h.Clip.HandleWidgetQuery(ctx, &q)
