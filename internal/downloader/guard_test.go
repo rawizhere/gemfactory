@@ -176,7 +176,7 @@ func TestEncodeIsCappedAndRetriedOnOvershoot(t *testing.T) {
 	calls := fakeFFmpeg(t, "if [ -e "+seen+" ]; then echo x > \"$out\"; else : > "+seen+"; head -c 2000000 /dev/zero > \"$out\"; fi", "exit 1")
 	clip := filepath.Join(t.TempDir(), "a.mp4")
 
-	_, err := newTestService(t).ReencodeWithSubs(context.Background(), clip, "/s.vtt", false, 2000, nil)
+	_, err := newTestService(t).ReencodeWithSubs(context.Background(), clip, "/s.vtt", false, 2000, nil, nil)
 	require.NoError(t, err)
 	lines := calls()
 	require.Len(t, lines, 2)

@@ -330,7 +330,7 @@ func (s *Service) makeWhole(ctx context.Context, c *clipJob) error {
 		return err
 	}
 	s.setStage(c.job, StageReencode, "")
-	finalPath, err := s.ReencodeWithSubs(ctx, c.raw, "", false, 0, nil)
+	finalPath, err := s.ReencodeWithSubs(ctx, c.raw, "", false, 0, nil, nil)
 	if err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -365,7 +365,7 @@ func (s *Service) makeSegment(ctx context.Context, c *clipJob) (translation stri
 		return "", err
 	}
 	s.setStage(c.job, StageReencode, "")
-	final, err := s.reencode(ctx, c.raw, trimmedVTT, c.req.GIF, c.endMs-c.startMs, s.progressOf(c), c.probe)
+	final, err := s.ReencodeWithSubs(ctx, c.raw, trimmedVTT, c.req.GIF, c.endMs-c.startMs, s.progressOf(c), c.probe)
 	if err != nil {
 		return "", fmt.Errorf("re-encode failed: %w", err)
 	}

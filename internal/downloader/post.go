@@ -119,7 +119,7 @@ func (s *Service) producePost(ctx context.Context, j *job) (Result, error) {
 		if it.video {
 			// Same output contract as TikTok/Shorts: H.264/AAC mp4 within the size budget.
 			s.setStage(j, StageReencode, "")
-			if p, err = s.ReencodeWithSubs(ctx, p, "", false, 0, nil); err != nil {
+			if p, err = s.ReencodeWithSubs(ctx, p, "", false, 0, nil, nil); err != nil {
 				return Result{}, fmt.Errorf("re-encode failed: %w", err)
 			}
 			if err := checkFileSize(p, limit); err != nil {

@@ -127,11 +127,8 @@ func runFFmpeg(ctx context.Context, args []string, expectedMs float64, onProgres
 	return nil
 }
 
-func (s *Service) ReencodeWithSubs(ctx context.Context, clipPath, trimmedVTT string, gif bool, expectedDurationMS float64, onProgress func(ProgressUpdate)) (string, error) {
-	return s.reencode(ctx, clipPath, trimmedVTT, gif, expectedDurationMS, onProgress, nil)
-}
-
-func (s *Service) reencode(ctx context.Context, clipPath, trimmedVTT string, gif bool, expectedDurationMS float64, onProgress func(ProgressUpdate), info *media.Info) (string, error) {
+// ReencodeWithSubs makes a Telegram-ready mp4 within the size budget; info is an earlier probe of clipPath or nil.
+func (s *Service) ReencodeWithSubs(ctx context.Context, clipPath, trimmedVTT string, gif bool, expectedDurationMS float64, onProgress func(ProgressUpdate), info *media.Info) (string, error) {
 	opts := s.GetEncodeOptions(ctx, trimmedVTT != "")
 	maxSizeBytes := int64(opts.MaxFileMB) << 20
 	tmpPath := strings.TrimSuffix(clipPath, filepath.Ext(clipPath)) + "_reencoded.mp4"
