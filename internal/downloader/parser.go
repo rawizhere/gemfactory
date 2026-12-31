@@ -297,8 +297,7 @@ func ParseMediaURL(raw string) (MediaSource, error) {
 	return MediaSource{}, invalid
 }
 
-func videoIDFromURL(raw string) (string, error) { src, err := ParseMediaURL(raw); return src.ID, err }
-func IsTikTokURL(raw string) bool               { src, _ := ParseMediaURL(raw); return src.Platform == "tiktok" }
+func IsTikTokURL(raw string) bool { src, _ := ParseMediaURL(raw); return src.Platform == "tiktok" }
 func IsShortsURL(raw string) bool {
 	src, _ := ParseMediaURL(raw)
 	return src.Platform == "youtube" && strings.Contains(src.CanonicalURL, "/shorts/")

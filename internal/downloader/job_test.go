@@ -247,7 +247,7 @@ func TestWaitingJobStartsWhenConcurrencyGrows(t *testing.T) {
 		t.Fatal("the second job must wait at a limit of 1")
 	case <-time.After(50 * time.Millisecond):
 	}
-	require.NoError(t, cfg.Set(ctx, settings.DownloadConcurrency.Name, "2"))
+	require.NoError(t, cfg.SetMany(ctx, map[string]string{settings.DownloadConcurrency.Name: "2"}))
 	select {
 	case <-got:
 	case <-time.After(5 * time.Second):

@@ -104,11 +104,6 @@ func (p *Provider) Invalidate() {
 	p.mu.Unlock()
 }
 
-// Set stores one value; see SetMany.
-func (p *Provider) Set(ctx context.Context, name, value string) error {
-	return p.SetMany(ctx, map[string]string{name: value})
-}
-
 // SetMany validates and stores the values together, then tells OnChange subscribers once if that worked.
 func (p *Provider) SetMany(ctx context.Context, values map[string]string) error {
 	if p == nil || p.repo == nil {

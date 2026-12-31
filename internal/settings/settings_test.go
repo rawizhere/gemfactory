@@ -51,7 +51,7 @@ func TestProviderResolveAndCache(t *testing.T) {
 	require.True(t, p.Bool(ctx, GrokEnabled))
 	require.Equal(t, 1, repo.loads)
 
-	require.NoError(t, p.Set(ctx, ClipCRF.Name, "25"))
+	require.NoError(t, p.SetMany(ctx, map[string]string{ClipCRF.Name: "25"}))
 	require.Equal(t, 25, p.Int(ctx, ClipCRF))
 	require.Equal(t, 2, repo.loads, "Set refreshes the cache")
 }
@@ -80,7 +80,7 @@ func TestOnChangeRunsAfterSet(t *testing.T) {
 	p := New(&countingRepo{values: map[string]string{}})
 	var seen int
 	p.OnChange(func() { seen = p.Int(context.Background(), DownloadConcurrency) })
-	require.NoError(t, p.Set(context.Background(), DownloadConcurrency.Name, "7"))
+	require.NoError(t, p.SetMany(context.Background(), map[string]string{DownloadConcurrency.Name: "7"}))
 	require.Equal(t, 7, seen, "the callback reads the new value")
 }
 
@@ -229,10 +229,10 @@ func TestSetManyNotifiesOnceAndOnlyOnSuccess(t *testing.T) {
 	require.Equal(t, 1, repo.batches)
 
 	repo.setErr = errors.New("db down")
-	require.Error(t, p.Set(t.Context(), "CLIP_CRF", "30"))
+	require.Error(t, p.SetMany(t.Context(), map[string]string{"CLIP_CRF": "30"}))
 	require.Equal(t, 1, calls)
 
-	require.ErrorIs(t, New(nil).Set(t.Context(), "CLIP_CRF", "30"), ErrNoStore)
+	require.ErrorIs(t, New(nil).SetMany(t.Context(), map[string]string{"CLIP_CRF": "30"}), ErrNoStore)
 }
 
 func TestAdminIdentity(t *testing.T) {
