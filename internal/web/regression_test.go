@@ -54,6 +54,20 @@ func TestUpdateSettingsIsAllOrNothing(t *testing.T) {
 	require.Equal(t, 400, postSettings(s, `{"CLIP_CRF":"25","SUBS_CRF":"99"}`))
 	require.Equal(t, 400, postSettings(s, `{"CLIP_CRF":"25","ADMIN_CHAT_ID":"1"}`), "keys outside the panel are refused")
 	require.Empty(t, cfg.values)
+
+	require.Equal(t, 200, postSettings(s, `{"CLIP_CRF":"25","SUBS_CRF":"26"}`))
+	require.Equal(t, 1, cfg.batches, "one save is one transaction")
+}
+
+func TestRequestBodyIsBounded(t *testing.T) {
+	cfg := &stubConfigs{values: map[string]string{}}
+	srv := NewServer("0", slog.New(slog.DiscardHandler), Deps{Settings: settings.New(cfg)}).server.Handler
+	req := httptest.NewRequest("POST", "/api/settings", strings.NewReader(`{"GEMINI_MODEL":"`+strings.Repeat("a", maxBodyBytes)+`"}`))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	require.Equal(t, 400, rec.Code)
+	require.Empty(t, cfg.values)
 }
 
 // fakeGemini records the last request and answers it with status and body.

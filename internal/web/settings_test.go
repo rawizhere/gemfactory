@@ -17,7 +17,8 @@ import (
 )
 
 type stubConfigs struct {
-	values map[string]string
+	values  map[string]string
+	batches int
 }
 
 func (s *stubConfigs) GetAll(_ context.Context) ([]model.Config, error) {
@@ -29,6 +30,7 @@ func (s *stubConfigs) GetAll(_ context.Context) ([]model.Config, error) {
 }
 
 func (s *stubConfigs) SetMany(_ context.Context, values map[string]string) error {
+	s.batches++
 	maps.Copy(s.values, values)
 	return nil
 }
