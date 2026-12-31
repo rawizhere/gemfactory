@@ -28,17 +28,6 @@ type BaseHandler struct {
 
 type SpawnFunc func(work func(ctx context.Context)) bool
 
-func NewBaseHandler(services *service.Services, config *config.Config, keyboard *keyboard.Manager, logger *slog.Logger, tg *telegram.Client, spawn SpawnFunc) *BaseHandler {
-	return &BaseHandler{
-		Services: services,
-		Config:   config,
-		Logger:   logger,
-		Keyboard: keyboard,
-		TG:       tg,
-		Spawn:    spawn,
-	}
-}
-
 func (h *BaseHandler) background(work func(ctx context.Context)) {
 	run := func(ctx context.Context) {
 		defer func() {

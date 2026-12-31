@@ -21,7 +21,7 @@ type Handlers struct {
 }
 
 func New(services *service.Services, config *config.Config, keyboard *keyboard.Manager, logger *slog.Logger, tg *telegram.Client, downloads *downloader.Service, spawn SpawnFunc) *Handlers {
-	base := NewBaseHandler(services, config, keyboard, logger, tg, spawn)
+	base := &BaseHandler{Services: services, Config: config, Logger: logger, Keyboard: keyboard, TG: tg, Spawn: spawn}
 
 	user := NewUserHandlers(base)
 	admin := NewAdminHandlers(base)
