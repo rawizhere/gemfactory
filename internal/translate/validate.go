@@ -18,45 +18,25 @@ func (e *RejectedError) Error() string {
 	return fmt.Sprintf("output failed %s language validation: %d of %d lines rejected", e.lang, len(e.Lines), e.total)
 }
 
-// checkTarget wants more than half of the lines in targetLang: a refusal fails, a joke kept in the original does not.
-func checkTarget(src, res []string, targetLang string) error {
+// checkTarget wants the target alphabet in a quarter of the lines: it catches refusals and untranslated output, not single lines.
+func checkTarget(lines []string, targetLang string) error {
+	lang, _, _ := strings.Cut(strings.ToLower(strings.TrimSpace(targetLang)), "-")
 	var bad []string
-	for i, out := range res {
-		srcLine := ""
-		if i < len(src) {
-			srcLine = src[i]
-		}
-		if !linePassesTarget(srcLine, out, targetLang) {
-			bad = append(bad, out)
+	for _, line := range lines {
+		// A line like "♪" or "..." has nothing to translate.
+		if strings.ContainsFunc(line, unicode.IsLetter) && !hasTargetScript(line, lang) {
+			bad = append(bad, line)
 		}
 	}
-	if len(bad)*2 < len(res) {
+	if len(lines) > 0 && (len(lines)-len(bad))*4 >= len(lines) {
 		return nil
 	}
-	return &RejectedError{Lines: bad, total: len(res), lang: targetLang}
+	return &RejectedError{Lines: bad, total: len(lines), lang: targetLang}
 }
 
-// TextLooksTarget reports whether already-translated lines (e.g. YouTube auto-translate) are mostly in targetLang.
+// TextLooksTarget reports whether already-translated lines (e.g. YouTube auto-translate) are in targetLang.
 func TextLooksTarget(lines []string, targetLang string) bool {
-	return checkTarget(make([]string, len(lines)), lines, targetLang) == nil
-}
-
-func linePassesTarget(srcLine, line, targetLang string) bool {
-	srcLine = speakerTagRe.ReplaceAllString(strings.TrimSpace(srcLine), "")
-	body := speakerTagRe.ReplaceAllString(strings.TrimSpace(line), "")
-
-	if body == "" {
-		return srcLine == ""
-	}
-	if contextOnlyCaption(body) || keptNameLine(srcLine, body) {
-		return true
-	}
-	lang, _, _ := strings.Cut(strings.ToLower(strings.TrimSpace(targetLang)), "-")
-	if looksLikePassthrough(srcLine, body) && (lang != "ru" || !inTargetScript(body, lang)) {
-		return false
-	}
-
-	return hasTargetScript(body, lang)
+	return checkTarget(lines, targetLang) == nil
 }
 
 func hasTargetScript(body, lang string) bool {
@@ -79,70 +59,6 @@ func hasTargetScript(body, lang string) bool {
 	default:
 		return strings.ContainsFunc(body, unicode.IsLetter)
 	}
-}
-
-// contextOnlyCaption passes sound-effect and description cues like "[신기]" or "Wow!" that translation cannot improve.
-func contextOnlyCaption(body string) bool {
-	rest := strings.TrimSpace(bracketGroupRe.ReplaceAllString(body, ""))
-	if rest == "" || !strings.ContainsFunc(rest, unicode.IsLetter) {
-		return true
-	}
-	return interjectionRe.MatchString(rest)
-}
-
-// keptNameLine passes a line that is only a name or acronym the prompt keeps in Latin ("TWICE!", "MBTI?", "aespa").
-func keptNameLine(srcLine, body string) bool {
-	words := strings.FieldsFunc(body, isNotWordRune)
-	if len(words) == 0 || len(words) > 3 {
-		return false
-	}
-	allCaps := true
-	for _, w := range words {
-		for _, r := range w {
-			if r >= 128 {
-				return false
-			}
-		}
-		if len([]rune(w)) < 2 || strings.ToUpper(w) != w {
-			allCaps = false
-		}
-	}
-	if allCaps {
-		return true
-	}
-	srcWords := strings.FieldsFunc(srcLine, isNotWordRune)
-	return len(words) == 1 && len(srcWords) == 1 && strings.EqualFold(words[0], srcWords[0])
-}
-
-func isNotWordRune(r rune) bool {
-	return !unicode.IsLetter(r) && !unicode.IsDigit(r)
-}
-
-func looksLikePassthrough(srcLine, out string) bool {
-	if srcLine == "" || out == "" {
-		return false
-	}
-	srcWords := wordSet(srcLine)
-	if len(srcWords) == 0 {
-		return false
-	}
-	outLower := strings.ToLower(out)
-	hit := 0
-	for w := range srcWords {
-		if strings.Contains(outLower, w) {
-			hit++
-		}
-	}
-	return hit*2 >= len(srcWords)
-}
-
-func wordSet(s string) map[string]struct{} {
-	set := make(map[string]struct{})
-	for _, w := range strings.Fields(strings.ToLower(s)) {
-		w = strings.Trim(w, ".,!?\"'()[]")
-		set[w] = struct{}{}
-	}
-	return set
 }
 
 // SanitizeTypography normalizes dashes, quotes and spaces, dropping zero-width chars that render as tofu boxes.
@@ -179,5 +95,3 @@ func preserveSpeakerTags(original, translated []string) []string {
 }
 
 var speakerTagRe = regexp.MustCompile(`^(\[[^\]]+\]|\([^\)]+\)|[0-9]*[A-Za-z_가-힣][A-Za-z0-9_가-힣]*:)\s*`)
-var bracketGroupRe = regexp.MustCompile(`\[[^]]*\]`)
-var interjectionRe = regexp.MustCompile(`^[-–—!?.\s]*[A-Za-z]{1,5}[-–—!?.\s]*$`)

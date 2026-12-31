@@ -197,7 +197,7 @@ func Translate(ctx context.Context, cfg Config, texts []string, targetLang, sour
 	if err != nil {
 		return nil, fmt.Errorf("gemini (%s): %w", cfg.Model, err)
 	}
-	if err := checkTarget(texts, res, targetLang); err != nil {
+	if err := checkTarget(res, targetLang); err != nil {
 		return nil, fmt.Errorf("gemini (%s): %w", cfg.Model, err)
 	}
 	return preserveSpeakerTags(texts, res), nil
