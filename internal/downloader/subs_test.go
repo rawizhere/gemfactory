@@ -18,6 +18,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/stretchr/testify/require"
+
+	"gemfactory/internal/translate"
 )
 
 type roundTrip func(*http.Request) (*http.Response, error)
@@ -309,4 +311,47 @@ func TestSubsTrimKeepsUnsortedCues(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 1, n)
 	require.Equal(t, []string{"spoken"}, vttTextLines(out))
+}
+
+func TestSubsJSON3TextSurvivesTheVTTRoundTrip(t *testing.T) {
+	vtt, err := json3ToVTT([]byte(`{"events":[{"tStartMs":0,"dDurationMs":1000,"segs":[{"utf8":"a --> b\n\nI <3 & you"}]}]}`))
+	require.NoError(t, err)
+	cues := parseVTT(vtt)
+	require.Len(t, cues, 1)
+	require.Equal(t, []string{"a --&gt; b", "I &lt;3 &amp; you"}, cues[0].lines)
+}
+
+func FuzzSubsJSON3Trim(f *testing.F) {
+	f.Add("hello\n\nworld", uint32(500), uint32(1000), uint32(0), uint32(2000))
+	f.Add("a --> b <c>", uint32(0), uint32(1), uint32(0), uint32(1))
+	f.Fuzz(func(t *testing.T, text string, start, dur, from, length uint32) {
+		if !utf8.ValidString(text) || strings.ContainsAny(text, "<>&\r") || strings.TrimSpace(text) == "" {
+			t.Skip()
+		}
+		payload, err := json.Marshal(map[string]any{"events": []any{map[string]any{"tStartMs": start, "dDurationMs": dur, "segs": []any{map[string]any{"utf8": text}}}}})
+		require.NoError(t, err)
+		var want []string
+		for _, l := range strings.Split(translate.SanitizeTypography(text), "\n") {
+			if strings.TrimSpace(l) != "" {
+				want = append(want, l)
+			}
+		}
+		if len(want) == 0 {
+			t.Skip()
+		}
+		vtt, err := json3ToVTT(payload)
+		require.NoError(t, err)
+		dir := t.TempDir()
+		in, out := filepath.Join(dir, "in.vtt"), filepath.Join(dir, "out.vtt")
+		require.NoError(t, os.WriteFile(in, vtt, 0644))
+		end := float64(from) + float64(length)
+		n, err := TrimVTTFile(in, float64(from), end, out)
+		require.NoError(t, err)
+		if float64(start) >= end || float64(start)+float64(dur) <= float64(from) {
+			require.Zero(t, n)
+			return
+		}
+		require.Equal(t, 1, n)
+		require.Equal(t, want, vttTextLines(out))
+	})
 }

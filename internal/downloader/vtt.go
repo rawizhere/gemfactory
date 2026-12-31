@@ -16,6 +16,9 @@ var vttTagReplacer = strings.NewReplacer("<c>", "", "</c>", "")
 // inlineWordTimestampRe matches inline word-timing tags such as <00:00:00.546> found in YouTube auto-generated subtitle payloads.
 var inlineWordTimestampRe = regexp.MustCompile(`<\d{2}:\d{2}:\d{2}\.\d{3}>`)
 
+// vttEscaper keeps "<" and "-->" in caption text from being read as tags or timings.
+var vttEscaper = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;")
+
 func json3ToVTT(data []byte) ([]byte, error) {
 	var payload struct {
 		Events []struct {
@@ -43,7 +46,7 @@ func json3ToVTT(data []byte) ([]byte, error) {
 		if strings.TrimSpace(line) == "" {
 			continue
 		}
-		cues = append(cues, vttCue{start: ev.TStartMs, end: ev.TStartMs + ev.DDurationMs, lines: []string{line}})
+		cues = append(cues, vttCue{start: ev.TStartMs, end: ev.TStartMs + ev.DDurationMs, lines: []string{vttEscaper.Replace(line)}})
 	}
 	return writeVTT(cues, "en"), nil
 }
@@ -146,7 +149,13 @@ func writeVTT(cues []vttCue, lang string) []byte {
 	b.WriteString("WEBVTT\nKind: captions\nLanguage: " + lang + "\n\n")
 	for _, c := range cues {
 		b.WriteString(FormatTimecode(c.start) + " --> " + FormatTimecode(c.end) + "\n")
-		b.WriteString(strings.Join(c.lines, "\n") + "\n\n")
+		// A blank line ends a cue, so one inside the text would cut off the rest.
+		for _, line := range strings.Split(strings.Join(c.lines, "\n"), "\n") {
+			if strings.TrimSpace(line) != "" {
+				b.WriteString(line + "\n")
+			}
+		}
+		b.WriteString("\n")
 	}
 	return []byte(b.String())
 }
