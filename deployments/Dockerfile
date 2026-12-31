@@ -10,6 +10,8 @@ COPY . .
 RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -trimpath -o gemfactory ./cmd/bot
 
 FROM alpine:3.25
+# CI passes the date, so a cached layer cannot hold back Alpine security fixes for more than a day.
+ARG CACHE_DATE
 RUN apk upgrade --no-cache && apk add --no-cache \
     ca-certificates \
     tzdata \
