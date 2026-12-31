@@ -159,3 +159,14 @@ func TestWidgetsStayAccessible(t *testing.T) {
 	}
 	require.Contains(t, progressWidgetHTML, `<progress id="f" class="bar" max="100" value="0" aria-labelledby="s"`)
 }
+
+func TestCardAndWidgetReplyToTheRequest(t *testing.T) {
+	for _, cfg := range []memConfig{{"WIDGET_PROGRESS_ENABLED": "true"}, {"WIDGET_PROGRESS_ENABLED": "false"}} {
+		base, api := newTestBase(t, cfg)
+		h := NewClipHandlers(base, nil, nil)
+		h.newCard(t.Context(), 1, downloader.ClipRequest{URL: testVideo}, 5)
+		require.True(t, h.sendClipWidget(t.Context(), 1, downloader.ClipRequest{URL: testVideo}, 6))
+		require.Contains(t, api.bodies[0], `"reply_parameters":{"message_id":5,"allow_sending_without_reply":true}`)
+		require.Contains(t, api.bodies[1], `"reply_parameters":{"message_id":6,"allow_sending_without_reply":true}`)
+	}
+}

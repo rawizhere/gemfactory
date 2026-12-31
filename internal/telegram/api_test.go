@@ -220,3 +220,15 @@ func TestSplitKeepsTagAttributesAcrossChunks(t *testing.T) {
 		require.True(t, strings.HasSuffix(chunk, "</a>"), chunk)
 	}
 }
+
+func TestUploadReportsProgressUpToTheWholeFile(t *testing.T) {
+	c, calls := testClient(t, nil, nil)
+	file := filepath.Join(t.TempDir(), "a.mp3")
+	require.NoError(t, os.WriteFile(file, bytes.Repeat([]byte("x"), 2048), 0o600))
+	var pct int
+	var size string
+	require.NoError(t, c.SendAudioFile(t.Context(), 1, file, "cap", func(p int, _, s string) { pct, size = p, s }, 5))
+	require.Equal(t, 100, pct)
+	require.Equal(t, "2.0 KB / 2.0 KB", size)
+	require.Equal(t, "sendAudio", calls()[0].method)
+}
