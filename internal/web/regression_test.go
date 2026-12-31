@@ -1,6 +1,7 @@
 package web
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"io/fs"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"gemfactory/internal/model"
 	"gemfactory/internal/settings"
 )
 
@@ -137,6 +139,45 @@ func TestGzipHonoursAcceptEncoding(t *testing.T) {
 		require.Equal(t, cspHeader, rec.Header().Get("Content-Security-Policy"), "static files carry the headers too")
 	}
 }
+
+func TestStaticAssets(t *testing.T) {
+	srv := NewServer("0", slog.New(slog.DiscardHandler), Deps{}).server.Handler
+	get := func(path, rangeHeader string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest("GET", path, nil)
+		req.Header.Set("Range", rangeHeader)
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, req)
+		return rec
+	}
+	for path, contentType := range map[string]string{"/": "text/html", "/static/style.css": "text/css", "/static/js/app.js": "text/javascript"} {
+		rec := get(path, "")
+		require.Equal(t, 200, rec.Code, path)
+		require.Contains(t, rec.Header().Get("Content-Type"), contentType, path)
+	}
+	page := get("/", "").Body.String()
+	require.Equal(t, page, get("/", "bytes=0-3").Body.String(), "ranges are ignored: a compressed part would be unreadable")
+	for _, path := range []string{"/static/nope.js", "/static/js", "/static/", "/static/%2e%2e/server.go"} {
+		require.NotEqual(t, 200, get(path, "").Code, path)
+	}
+}
+
+func TestListReleasesNamesTheArtist(t *testing.T) {
+	s := &Server{Deps: Deps{Releases: stubReleases{releases: []model.Release{
+		{ReleaseID: 1, DisplayArtist: "IVE x BTS", Artist: &model.Artist{Name: "IVE"}},
+		{ReleaseID: 2, Artist: &model.Artist{Name: "BTS"}},
+	}}}}
+	rec := httptest.NewRecorder()
+	s.listReleases(rec, httptest.NewRequest("GET", "/api/releases", nil))
+	require.Contains(t, rec.Body.String(), `"artist":"IVE x BTS"`)
+	require.Contains(t, rec.Body.String(), `"artist":"BTS"`)
+}
+
+type stubReleases struct {
+	model.ReleaseRepository
+	releases []model.Release
+}
+
+func (s stubReleases) GetAll(context.Context) ([]model.Release, error) { return s.releases, nil }
 
 // The page's CSP forbids inline script and style, and native dialogs were replaced by confirmDialog and toasts.
 func TestPanelMarkup(t *testing.T) {

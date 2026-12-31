@@ -253,7 +253,9 @@ func TestAdminIdentity(t *testing.T) {
 	id, err = p.AdminIDWithStatus(ctx, "@boss")
 	require.NoError(t, err)
 	require.EqualValues(t, 42, id)
-	require.Zero(t, p.AdminID(ctx, "someone"))
+	id, err = p.AdminIDWithStatus(ctx, "someone")
+	require.NoError(t, err)
+	require.Zero(t, id)
 
 	repo.getErr = errors.New("db down")
 	p.Invalidate()
