@@ -341,6 +341,7 @@ func (s *ReleaseService) parseReleases(ctx context.Context, releases iter.Seq2[s
 		existing[r.ArtistID] = append(existing[r.ArtistID], r)
 	}
 
+	seenPostDays := make(map[string]bool)
 	found, failed := 0, 0
 	var firstErr error
 	for scraped, err := range releases {
@@ -356,6 +357,13 @@ func (s *ReleaseService) parseReleases(ctx context.Context, releases iter.Seq2[s
 				slog.String("date", scraped.Date.Format(time.DateOnly)))
 			continue
 		}
+		// the table keeps one row per post and day, so a second event of that day would only rewrite it
+		postDay := fmt.Sprint(artist.ArtistID, scraped.Date.Format(time.DateOnly), scraped.SourceURL)
+		if seenPostDays[postDay] {
+			continue
+		}
+		seenPostDays[postDay] = scraped.SourceURL != ""
+
 		rows, ok, err := s.upsert(ctx, &model.Release{
 			ArtistID:      artist.ArtistID,
 			DisplayArtist: scraped.Artist,
