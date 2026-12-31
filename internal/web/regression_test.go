@@ -180,3 +180,11 @@ func TestEveryEditableSettingHasAControl(t *testing.T) {
 		require.Contains(t, js.String(), "'"+k.Name+"'", "no panel control for "+k.Name)
 	}
 }
+
+// The repository returns a nil slice for an empty table, and the panel expects an array.
+func TestListArtistsOfAnEmptyTableIsAnArray(t *testing.T) {
+	s := &Server{Deps: Deps{Artists: &stubArtists{}}}
+	rec := httptest.NewRecorder()
+	s.listArtists(rec, httptest.NewRequest("GET", "/api/artists", nil))
+	require.JSONEq(t, `[]`, rec.Body.String())
+}

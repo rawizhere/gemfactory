@@ -141,6 +141,9 @@ func (s *Server) listArtists(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, err)
 		return
 	}
+	if artists == nil {
+		artists = []model.Artist{}
+	}
 	writeJSON(w, http.StatusOK, artists)
 }
 
