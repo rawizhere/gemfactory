@@ -141,7 +141,7 @@ func (s *ReleaseService) upsert(ctx context.Context, release *model.Release, exi
 	release.Title = CleanReleaseTitle(release.Title)
 	release.AlbumName = CleanReleaseTitle(release.AlbumName)
 	release.TitleTrack = CleanReleaseTitle(release.TitleTrack)
-	dropPlaceholders(release)
+	dropTBATrack(release)
 
 	titleLower := strings.ToLower(release.TitleTrack)
 	if slices.ContainsFunc(genericTitles, func(generic string) bool { return strings.Contains(titleLower, generic) }) {
@@ -162,7 +162,7 @@ func (s *ReleaseService) upsert(ctx context.Context, release *model.Release, exi
 	}
 
 	merged := *match
-	dropPlaceholders(&merged)
+	dropTBATrack(&merged)
 	fields := mergedFields(&merged)
 	for i, f := range mergedFields(release) {
 		if *f != "" {
@@ -183,7 +183,7 @@ func (s *ReleaseService) upsert(ctx context.Context, release *model.Release, exi
 			continue
 		}
 		duplicate := existing[i]
-		dropPlaceholders(&duplicate)
+		dropTBATrack(&duplicate)
 		fillEmpty(&merged, &duplicate)
 		duplicates = append(duplicates, duplicate.ReleaseID)
 	}

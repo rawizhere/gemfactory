@@ -269,11 +269,11 @@ func TestFailedSaveKeepsDuplicates(t *testing.T) {
 	require.Empty(t, repo.deleted)
 }
 
-func TestPlaceholderTitleKeepsTheStoredOne(t *testing.T) {
+func TestEmptyTitleKeepsTheStoredOne(t *testing.T) {
 	day := time.Date(2026, time.May, 1, 0, 0, 0, 0, time.UTC)
 	repo := &mockReleaseRepo{}
 	svc := &ReleaseService{repo: repo, logger: slog.New(slog.DiscardHandler)}
-	scraped := model.Release{ArtistID: 1, Title: "N/A", AlbumName: "Album", Date: day, SourceURL: "https://x/1"}
+	scraped := model.Release{ArtistID: 1, AlbumName: "Album", Date: day, SourceURL: "https://x/1"}
 
 	fresh := scraped
 	_, _, err := svc.upsert(context.Background(), &fresh, nil)
@@ -286,13 +286,13 @@ func TestPlaceholderTitleKeepsTheStoredOne(t *testing.T) {
 	require.Equal(t, "Good", stored[0].Title)
 }
 
-func TestDropPlaceholdersTitleTrack(t *testing.T) {
+func TestDropTBATrack(t *testing.T) {
 	for track, want := range map[string]string{
-		"TBA": "", "To Be Announced (TBA)": "", "N/A": "", "Alpha / TBA": "Alpha / TBA",
+		"TBA": "", "To Be Announced (TBA)": "", "Alpha / TBA": "Alpha / TBA",
 		"To Be Announced (title track)": "", "사랑 / TBA": "사랑 / TBA", "Football": "Football",
 	} {
 		r := model.Release{TitleTrack: track}
-		dropPlaceholders(&r)
+		dropTBATrack(&r)
 		require.Equal(t, want, r.TitleTrack, track)
 	}
 }
@@ -346,7 +346,7 @@ func TestResolveMonth(t *testing.T) {
 func TestReleaseLinesMergeOneAlbum(t *testing.T) {
 	day := time.Date(2026, time.May, 1, 0, 0, 0, 0, time.UTC)
 	rows := []model.Release{
-		{ReleaseID: 1, ArtistID: 1, Title: "X", AlbumName: "N/A", MV: "N/A", Date: day},
+		{ReleaseID: 1, ArtistID: 1, Title: "X", Date: day},
 		{ReleaseID: 2, ArtistID: 1, Title: "Album Release", AlbumName: "1st Single Album – X", TitleTrack: "Football", MV: "https://youtu.be/a", Date: day},
 		{ReleaseID: 3, ArtistID: 1, Title: "Other", AlbumName: "Other", TitleTrack: "To Be Announced (TBA)", Date: day},
 		{ReleaseID: 4, ArtistID: 2, Title: "X", AlbumName: "X", Date: day},

@@ -78,12 +78,7 @@ func isTBA(s string) bool {
 	return low == "tba" || strings.HasPrefix(low, "to be announced")
 }
 
-func dropPlaceholders(r *model.Release) {
-	for _, f := range mergedFields(r) {
-		if *f == "N/A" {
-			*f = ""
-		}
-	}
+func dropTBATrack(r *model.Release) {
 	if isTBA(r.TitleTrack) {
 		r.TitleTrack = ""
 	}
@@ -98,7 +93,7 @@ func releaseLines(rows []model.Release) []ReleaseLine {
 	var kept []*model.Release
 	for i := range rows {
 		r := &rows[i]
-		dropPlaceholders(r)
+		dropTBATrack(r)
 		k := key{artistID: r.ArtistID, date: r.Date.Format("2006-01-02"), name: strings.ToLower(cleanReleaseString(r.AlbumName))}
 		if k.name == "" {
 			k.name = strings.ToLower(cleanReleaseString(r.Title))
