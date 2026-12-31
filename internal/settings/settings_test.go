@@ -121,7 +121,7 @@ func TestReadsSkipInvalidValues(t *testing.T) {
 		"SCRAPER_USER_AGENTS": "# only a comment",
 		"GROK_ENABLED":        "Off",
 		"CLIP_DELETE_STATUS":  "YES",
-		"TRANSLATION_TIMEOUT": "3m",
+		"TRANSLATION_TIMEOUT": "4m",
 	}})
 	v, src := p.Resolve(ctx, ClipCRF)
 	require.Equal(t, []string{"30", "env"}, []string{v, src}, "out of range in the DB falls through to env")
@@ -129,7 +129,7 @@ func TestReadsSkipInvalidValues(t *testing.T) {
 	require.Equal(t, ScraperUserAgents.Def, p.Value(ctx, ScraperUserAgents))
 	require.False(t, p.Bool(ctx, GrokEnabled))
 	require.True(t, p.Bool(ctx, ClipDeleteStatus))
-	require.Equal(t, 180, p.Int(ctx, TranslationTimeout))
+	require.Equal(t, 240, p.Int(ctx, TranslationTimeout), "a duration is read as seconds")
 }
 
 func TestProxyIsMasked(t *testing.T) {
@@ -253,7 +253,9 @@ func TestAdminIdentity(t *testing.T) {
 	id, err = p.AdminIDWithStatus(ctx, "@boss")
 	require.NoError(t, err)
 	require.EqualValues(t, 42, id)
-	require.Zero(t, p.AdminID(ctx, "someone"))
+	id, err = p.AdminIDWithStatus(ctx, "someone")
+	require.NoError(t, err)
+	require.Zero(t, id)
 
 	repo.getErr = errors.New("db down")
 	p.Invalidate()

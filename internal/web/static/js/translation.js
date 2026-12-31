@@ -1,29 +1,32 @@
-import { el, api, toast } from './api.js';
+import { el, api, toast, whileBusy } from './api.js';
 
 let modelsCache = null;
 
 function fmtContext(n) {
-  const v = typeof n === 'string' ? parseInt(n, 10) : n;
-  if (typeof v !== 'number' || !isFinite(v) || v <= 0) return '—';
-  if (v >= 1e6) return (v / 1e6).toFixed(v % 1e6 === 0 ? 0 : 1).replace(/\.0$/, '') + 'M';
-  if (v >= 1e3) return Math.round(v / 1e3) + 'K';
-  return String(v);
+  if (!(n > 0)) return '—';
+  if (n >= 1e6) return `${+(n / 1e6).toFixed(1)}M`;
+  if (n >= 1e3) return `${Math.round(n / 1e3)}K`;
+  return String(n);
 }
 
 function availabilityInfo(avail) {
-  switch ((avail || '').toLowerCase()) {
-    case 'ok': return { cls: 'ok', label: 'ok' };
-    case 'rate_limited': return { cls: 'warn', label: 'rate limited' };
-    case 'slow': return { cls: 'warn', label: 'slow' };
-    case 'dead': return { cls: 'dead', label: 'unavailable' };
-    default: return { cls: 'unknown', label: (avail || 'unknown').replace(/_/g, ' ') };
-  }
+  const [cls, label] = {
+    ok: ['ok', 'ok'],
+    rate_limited: ['warn', 'rate limited'],
+    slow: ['warn', 'slow'],
+    dead: ['dead', 'unavailable'],
+  }[avail] || ['unknown', (avail || 'unknown').replace(/_/g, ' ')];
+  return { cls, label };
 }
 
 function keyStatus(ctx) {
   if (!ctx.effectiveValue('GEMINI_API_KEY')) return { dot: 'none', badge: el('span', { class: 'badge' }, 'No Key') };
   if (ctx.getKeyRejected()) return { dot: 'broken', badge: el('span', { class: 'badge expired' }, 'Key Rejected') };
   return { dot: 'ok', badge: el('span', { class: 'badge on' }, 'Configured') };
+}
+
+function ghostButton(label, title) {
+  return el('button', { class: 'btn btn-ghost btn-sm', type: 'button', title }, label);
 }
 
 function settingCol(ctx, f) {
@@ -35,50 +38,37 @@ function settingCol(ctx, f) {
 }
 
 function renderGeneralCard(root, ctx) {
-  const card = el('div', { class: 'trans-general-card' });
-  const grid = el('div', { class: 'trans-general-grid' });
-
-  grid.appendChild(settingCol(ctx, { key: 'SUBS_SOURCE_PREF_RU', label: 'RU Source Priority', type: 'text', mono: true, placeholder: 'ko, ja, en', hint: 'Preferred source languages' }));
-  grid.appendChild(settingCol(ctx, { key: 'TRANSLATION_TIMEOUT', label: 'Request Timeout', type: 'number', unit: 'sec', hint: 'Per Gemini request' }));
-
   const fYouTube = { key: 'SUBS_YOUTUBE_ONLY', label: 'YouTube Auto-translate Only', type: 'bool', hint: 'Skip Gemini' };
-  const colYouTube = el('div', { class: 'trans-col' });
-  const headYouTube = el('label', { class: 'trans-col-head trans-toggle' });
-  headYouTube.appendChild(ctx.buildEditor(fYouTube));
-  headYouTube.appendChild(el('span', null, fYouTube.label));
-  headYouTube.appendChild(ctx.srcBadge(fYouTube.key));
-  colYouTube.appendChild(headYouTube);
-  colYouTube.appendChild(el('span', { class: 'fld-hint' }, fYouTube.hint));
-  grid.appendChild(colYouTube);
-
-  card.appendChild(grid);
-  root.appendChild(card);
+  const colYouTube = el('div', { class: 'trans-col' }, [
+    el('label', { class: 'trans-col-head trans-toggle' }, [
+      ctx.buildEditor(fYouTube),
+      el('span', null, fYouTube.label),
+      ctx.srcBadge(fYouTube.key),
+    ]),
+    el('span', { class: 'fld-hint' }, fYouTube.hint),
+  ]);
+  root.appendChild(el('div', { class: 'trans-general-card' }, [el('div', { class: 'trans-general-grid' }, [
+    settingCol(ctx, { key: 'SUBS_SOURCE_PREF_RU', label: 'RU Source Priority', type: 'text', mono: true, placeholder: 'ko, ja, en', hint: 'Preferred source languages' }),
+    settingCol(ctx, { key: 'TRANSLATION_TIMEOUT', label: 'Request Timeout', type: 'number', unit: 'sec', hint: 'Per Gemini request' }),
+    colYouTube,
+  ])]));
 }
 
-function renderGeminiCard(root, ctx) {
-  const card = el('div', { class: 'pipeline-detail-card' });
-
+// keySection returns the API key row and the card head whose status follows it.
+function keySection(ctx) {
   const status = keyStatus(ctx);
-  const head = el('div', { class: 'pipeline-detail-head' });
-  const titleWrap = el('div', { class: 'pipeline-detail-title-wrap' });
   const dot = el('span', { class: `status-dot ${status.dot}` });
-  let badge = status.badge;
-  titleWrap.appendChild(dot);
-  titleWrap.appendChild(el('h2', { class: 'pipeline-detail-title' }, 'Google Gemini'));
-  titleWrap.appendChild(badge);
+  let { badge } = status;
+  const head = el('div', { class: 'pipeline-detail-head' }, [
+    el('div', { class: 'pipeline-detail-title-wrap' }, [dot, el('h2', { class: 'pipeline-detail-title' }, 'Google Gemini'), badge]),
+  ]);
   const refreshStatus = () => {
     const next = keyStatus(ctx);
     dot.className = `status-dot ${next.dot}`;
     badge.replaceWith(next.badge);
     badge = next.badge;
   };
-  head.appendChild(titleWrap);
-  card.appendChild(head);
 
-  const keySection = el('div', { class: 'pipeline-key-section' });
-  keySection.appendChild(el('label', { class: 'pipeline-section-title', for: 'fld-GEMINI_API_KEY' }, 'API Key'));
-  keySection.appendChild(el('div', { class: 'pipeline-section-desc' }, 'Google AI Studio key. "Check Key" verifies the saved key.'));
-  const keyRow = el('div', { class: 'pipeline-key-row' });
   const keyInput = el('input', {
     id: 'fld-GEMINI_API_KEY',
     type: 'password',
@@ -91,66 +81,59 @@ function renderGeminiCard(root, ctx) {
     ctx.setKeyRejected(false);
     refreshStatus();
   });
-  const showBtn = el('button', { class: 'btn btn-ghost btn-sm', type: 'button' }, 'Show');
+  const showBtn = ghostButton('Show');
   showBtn.addEventListener('click', () => {
-    const isPass = keyInput.type === 'password';
-    keyInput.type = isPass ? 'text' : 'password';
-    showBtn.textContent = isPass ? 'Hide' : 'Show';
+    const hidden = keyInput.type === 'password';
+    keyInput.type = hidden ? 'text' : 'password';
+    showBtn.textContent = hidden ? 'Hide' : 'Show';
   });
-  const checkKeyBtn = el('button', { class: 'btn btn-ghost btn-sm', type: 'button' }, 'Check Key');
-  checkKeyBtn.addEventListener('click', async () => {
-    checkKeyBtn.disabled = true;
-    checkKeyBtn.textContent = 'Checking...';
-    try {
-      const res = await api('GET', '/api/translation');
-      ctx.setKeyRejected(!!res.key_rejected);
-      toast(ctx.getKeyRejected() ? 'Gemini rejected the saved key' : 'Saved key is accepted', ctx.getKeyRejected() ? 'error' : 'success');
-    } catch (err) {
-      toast(`Key check failed: ${err.message}`, 'error');
-    } finally {
-      checkKeyBtn.disabled = false;
-      checkKeyBtn.textContent = 'Check Key';
-      if (ctx.isActive()) refreshStatus();
-    }
+  const checkBtn = ghostButton('Check Key');
+  checkBtn.addEventListener('click', async () => {
+    await whileBusy(checkBtn, 'Checking...', async () => {
+      try {
+        const res = await api('GET', '/api/translation');
+        ctx.setKeyRejected(!!res.key_rejected);
+        toast(ctx.getKeyRejected() ? 'Gemini rejected the saved key' : 'Saved key is accepted', ctx.getKeyRejected() ? 'error' : 'success');
+      } catch (err) {
+        toast(`Key check failed: ${err.message}`, 'error');
+      }
+    });
+    if (ctx.isActive()) refreshStatus();
   });
-  keyRow.appendChild(keyInput);
-  keyRow.appendChild(showBtn);
-  keyRow.appendChild(checkKeyBtn);
-  keySection.appendChild(keyRow);
-  card.appendChild(keySection);
 
-  const modelSection = el('div', { class: 'pipeline-key-section' });
-  const modelHead = el('div', { class: 'fld-label-row' });
-  modelHead.appendChild(el('label', { class: 'pipeline-section-title', for: 'fld-GEMINI_MODEL' }, 'Model'));
-  modelHead.appendChild(ctx.srcBadge('GEMINI_MODEL'));
-  modelSection.appendChild(modelHead);
-  modelSection.appendChild(el('div', { class: 'pipeline-section-desc' }, `Used for subtitles and @grok. Empty = ${ctx.entryOf('GEMINI_MODEL').default || 'default'}.`));
+  const section = el('div', { class: 'pipeline-key-section' }, [
+    el('label', { class: 'pipeline-section-title', for: 'fld-GEMINI_API_KEY' }, 'API Key'),
+    el('div', { class: 'pipeline-section-desc' }, 'Google AI Studio key. "Check Key" verifies the saved key.'),
+    el('div', { class: 'pipeline-key-row' }, [keyInput, showBtn, checkBtn]),
+  ]);
+  return [head, section];
+}
 
-  const modelRow = el('div', { class: 'pipeline-key-row' });
-  const modelInput = el('input', {
+function modelSection(ctx) {
+  const fallback = ctx.entryOf('GEMINI_MODEL').default || '';
+  const input = el('input', {
     id: 'fld-GEMINI_MODEL',
     type: 'text',
     list: 'gemini-models',
-    placeholder: ctx.entryOf('GEMINI_MODEL').default || '',
+    placeholder: fallback,
     value: ctx.effectiveValue('GEMINI_MODEL'),
     autocomplete: 'off',
   });
   const datalist = el('datalist', { id: 'gemini-models' });
-  const modelInfo = el('span', { class: 'status-badge status-unknown' }, 'unknown');
+  const info = el('span', { class: 'status-badge status-unknown' }, 'unknown');
 
-  const currentModel = () => modelInput.value.trim() || ctx.entryOf('GEMINI_MODEL').default || '';
-  const showModelInfo = (st) => {
-    const info = availabilityInfo(st);
-    modelInfo.className = `status-badge status-${info.cls}`;
-    modelInfo.textContent = info.label;
+  const currentModel = () => input.value.trim() || fallback;
+  const showInfo = (status) => {
+    const { cls, label } = availabilityInfo(status);
+    info.className = `status-badge status-${cls}`;
+    info.textContent = label;
   };
   const fillCatalog = () => {
     datalist.textContent = '';
     (modelsCache || []).forEach((m) => {
       datalist.appendChild(el('option', { value: m.id }, `${m.name || m.id} · ${fmtContext(m.context_length)}`));
     });
-    const m = (modelsCache || []).find((x) => x.id === currentModel());
-    showModelInfo(m && m.status);
+    showInfo(modelsCache?.find((m) => m.id === currentModel())?.status);
   };
   const loadCatalog = async (refresh) => {
     try {
@@ -162,48 +145,46 @@ function renderGeminiCard(root, ctx) {
     }
   };
 
-  modelInput.addEventListener('input', () => {
-    ctx.setEdit('GEMINI_MODEL', modelInput.value.trim());
+  input.addEventListener('input', () => {
+    ctx.setEdit('GEMINI_MODEL', input.value.trim());
     fillCatalog();
   });
-  modelInput.addEventListener('focus', () => { if (!modelsCache) loadCatalog(false); });
+  input.addEventListener('focus', () => { if (!modelsCache) loadCatalog(false); });
 
-  const checkModelBtn = el('button', { class: 'btn btn-ghost btn-sm', type: 'button' }, 'Check Model');
-  checkModelBtn.addEventListener('click', async () => {
-    checkModelBtn.disabled = true;
-    checkModelBtn.textContent = 'Checking...';
+  const checkBtn = ghostButton('Check Model');
+  checkBtn.addEventListener('click', () => whileBusy(checkBtn, 'Checking...', async () => {
     try {
       const [res] = await api('POST', '/api/translation/models/check', { models: [currentModel()] });
-      showModelInfo(res && res.status);
+      showInfo(res?.status);
     } catch (err) {
       toast(`Model check failed: ${err.message}`, 'error');
-    } finally {
-      checkModelBtn.disabled = false;
-      checkModelBtn.textContent = 'Check Model';
     }
-  });
-  const reloadBtn = el('button', { class: 'btn btn-ghost btn-sm', type: 'button', title: 'Reload the model list from Gemini' }, 'Reload List');
+  }));
+  const reloadBtn = ghostButton('Reload List', 'Reload the model list from Gemini');
   reloadBtn.addEventListener('click', () => loadCatalog(true));
-
-  modelRow.appendChild(modelInput);
-  modelRow.appendChild(modelInfo);
-  modelRow.appendChild(checkModelBtn);
-  modelRow.appendChild(reloadBtn);
-  modelSection.appendChild(modelRow);
-  modelSection.appendChild(datalist);
-  card.appendChild(modelSection);
   if (modelsCache) fillCatalog();
 
-  const thinkingSection = el('div', { class: 'pipeline-key-section' });
-  thinkingSection.appendChild(settingCol(ctx, { key: 'GEMINI_THINKING', label: 'Thinking', type: 'select', hint: 'default omits thinkingConfig; use minimal or budget0 if a model thinks too much.' }));
-  card.appendChild(thinkingSection);
-
-  root.appendChild(card);
+  return el('div', { class: 'pipeline-key-section' }, [
+    el('div', { class: 'fld-label-row' }, [
+      el('label', { class: 'pipeline-section-title', for: 'fld-GEMINI_MODEL' }, 'Model'),
+      ctx.srcBadge('GEMINI_MODEL'),
+    ]),
+    el('div', { class: 'pipeline-section-desc' }, `Used for subtitles and @grok. Empty = ${fallback || 'default'}.`),
+    el('div', { class: 'pipeline-key-row' }, [input, info, checkBtn, reloadBtn]),
+    datalist,
+  ]);
 }
 
-async function runTranslationTest(text, resultEl, btn, ctx) {
-  btn.disabled = true;
-  btn.textContent = 'Testing...';
+function renderGeminiCard(root, ctx) {
+  const thinking = settingCol(ctx, { key: 'GEMINI_THINKING', label: 'Thinking', type: 'select', hint: 'default omits thinkingConfig; use minimal or budget0 if a model thinks too much.' });
+  root.appendChild(el('div', { class: 'pipeline-detail-card' }, [
+    ...keySection(ctx),
+    modelSection(ctx),
+    el('div', { class: 'pipeline-key-section' }, [thinking]),
+  ]));
+}
+
+async function runTranslationTest(text, resultEl, ctx) {
   resultEl.textContent = '';
 
   const body = {
@@ -221,15 +202,14 @@ async function runTranslationTest(text, resultEl, btn, ctx) {
   } catch (err) {
     res = { ok: false, error: err.message };
   }
-  btn.disabled = false;
-  btn.textContent = 'Test';
+  const state = res.ok ? 'ok' : 'err';
 
-  resultEl.appendChild(el('div', { class: `timeline-step ${res.ok ? 'ok' : 'err'}` }, [
+  resultEl.appendChild(el('div', { class: `timeline-step ${state}` }, [
     el('div', { class: 'timeline-step-head' }, [
       el('span', { class: 'timeline-step-title' }, res.model || 'Gemini'),
       el('span', { class: 'timeline-step-meta' }, [
         el('span', { class: 'timeline-latency' }, res.latency_ms !== undefined ? `${res.latency_ms}ms` : ''),
-        el('span', { class: `timeline-status-badge ${res.ok ? 'ok' : 'err'}` }, res.ok ? 'OK' : 'FAIL'),
+        el('span', { class: `timeline-status-badge ${state}` }, res.ok ? 'OK' : 'FAIL'),
       ]),
     ]),
     el('div', { class: 'timeline-step-body' }, res.ok ? res.result : (res.error || 'Unknown error')),
@@ -237,13 +217,6 @@ async function runTranslationTest(text, resultEl, btn, ctx) {
 }
 
 function renderTestCard(root, ctx) {
-  const card = el('div', { class: 'pipeline-test-card' });
-  const head = el('div', { class: 'pipeline-card-header' });
-  head.appendChild(el('h2', null, 'Test Translation'));
-  card.appendChild(head);
-
-  const form = el('div', { class: 'pipeline-test-form' });
-  const row = el('div', { class: 'pipeline-test-row' });
   const input = el('input', {
     type: 'text',
     class: 'pipeline-test-input',
@@ -252,16 +225,13 @@ function renderTestCard(root, ctx) {
     value: '리브 미모 난리도 아니야',
   });
   const btn = el('button', { class: 'btn btn-primary btn-sm', type: 'button' }, 'Test');
-  row.appendChild(input);
-  row.appendChild(btn);
-  form.appendChild(row);
-
   const result = el('div');
-  form.appendChild(result);
-  card.appendChild(form);
-  btn.addEventListener('click', () => runTranslationTest(input.value, result, btn, ctx));
+  btn.addEventListener('click', () => whileBusy(btn, 'Testing...', () => runTranslationTest(input.value, result, ctx)));
 
-  root.appendChild(card);
+  root.appendChild(el('div', { class: 'pipeline-test-card' }, [
+    el('div', { class: 'pipeline-card-header' }, [el('h2', null, 'Test Translation')]),
+    el('div', { class: 'pipeline-test-form' }, [el('div', { class: 'pipeline-test-row' }, [input, btn]), result]),
+  ]));
 }
 
 export function render(root, ctx) {

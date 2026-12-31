@@ -31,8 +31,10 @@ func TestRunParser(t *testing.T) {
 	artists := &blockingArtists{entered: make(chan struct{}), release: make(chan struct{})}
 	svc := service.NewServices(artists, nil, nil, logger)
 	srv := NewServer("0", logger, Deps{ReleaseSvc: svc.Release}).server.Handler
+	var last string
 	post := func(body string) int {
 		rec := httptest.NewRecorder()
+		defer func() { last = rec.Body.String() }()
 		req := httptest.NewRequest("POST", "/api/parse", strings.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
 		srv.ServeHTTP(rec, req)
@@ -51,4 +53,5 @@ func TestRunParser(t *testing.T) {
 	require.Equal(t, 409, post(`{"month":"all","year":2026}`))
 	close(artists.release)
 	require.Equal(t, 502, <-first)
+	require.Contains(t, last, "parser failed after saving 0 releases", "the panel shows what was saved")
 }

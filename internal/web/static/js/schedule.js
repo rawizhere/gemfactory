@@ -1,131 +1,75 @@
-import { $, el, tableWrap, renderReleaseLinks, debounce } from './api.js';
+import { $, el, dataTable, renderReleaseLinks, debounce } from './api.js';
 import { getReleasesList } from './releases.js';
 import { getArtistsList } from './artists.js';
 
-let currentYear = new Date().getFullYear();
-let currentMonth = new Date().getMonth() + 1; // 1-12
+// The first day of the month on screen.
+let shown = monthStart(new Date().getFullYear(), new Date().getMonth());
+
+function monthStart(year, month) {
+  return new Date(year, month, 1);
+}
 
 const pad2 = (n) => String(n).padStart(2, '0');
+const isoDate = (d) => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
 
-function monthLabel() {
-  return new Date(currentYear, currentMonth - 1, 1).toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
+function parseDate(dateStr) {
+  const [y, m, d] = dateStr.split('-').map(Number);
+  return new Date(y, m - 1, d);
 }
 
 function getRelativeDateBadge(dateStr) {
   const today = new Date();
   today.setHours(0, 0, 0, 0);
-
-  const [y, m, d] = dateStr.split('-').map(Number);
-  const targetDate = new Date(y, m - 1, d);
-  targetDate.setHours(0, 0, 0, 0);
-
-  const diffDays = Math.round((targetDate - today) / (1000 * 60 * 60 * 24));
-
-  if (diffDays === 0) return el('span', { class: 'rel-date today' }, 'today');
-  if (diffDays === 1) return el('span', { class: 'rel-date soon' }, 'tomorrow');
-  if (diffDays === -1) return el('span', { class: 'rel-date' }, 'yesterday');
-  if (diffDays > 1) return el('span', { class: 'rel-date' }, `in ${diffDays}d`);
-  return el('span', { class: 'rel-date' }, `${Math.abs(diffDays)}d ago`);
+  const days = Math.round((parseDate(dateStr) - today) / (1000 * 60 * 60 * 24));
+  const label = { 0: 'today', 1: 'tomorrow', '-1': 'yesterday' }[days] || (days > 1 ? `in ${days}d` : `${-days}d ago`);
+  const extra = { 0: ' today', 1: ' soon' }[days] || '';
+  return el('span', { class: `rel-date${extra}` }, label);
 }
 
-function getDayOfWeek(dateStr) {
-  const [y, m, d] = dateStr.split('-').map(Number);
-  return new Date(y, m - 1, d).toLocaleDateString('en-US', { weekday: 'long' });
+function scheduleRow(r, gender, today) {
+  const track = r.title_track && r.title_track !== r.title;
+  return el('tr', { class: r.date === today ? 'is-today' : r.date < today ? 'is-past' : '' }, [
+    el('td', { class: 'date nowrap' }, [r.date, getRelativeDateBadge(r.date)]),
+    el('td', { class: 'muted nowrap' }, parseDate(r.date).toLocaleDateString('en-US', { weekday: 'long' })),
+    el('td', null, [
+      el('span', { class: 'artist-name' }, r.artist),
+      gender && el('span', { class: `badge badge-gap ${gender}` }, gender),
+    ]),
+    el('td', { class: 'title-cell' }, r.title),
+    el('td', null, [el('span', { class: track ? 'ink' : 'muted' }, track ? r.title_track : '—')]),
+    renderReleaseLinks(r),
+  ]);
 }
 
 export function renderSchedule() {
   const box = $('#schedule-table');
-  const monthTitle = $('#sched-current-month');
-  const countEl = $('#sched-count');
-  if (!box) return;
-
+  const label = shown.toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
   box.textContent = '';
-  monthTitle.textContent = monthLabel();
+  $('#sched-current-month').textContent = label;
 
-  const monthPrefix = `${currentYear}-${pad2(currentMonth)}`;
-  const releases = getReleasesList();
-  const artists = getArtistsList();
-  const artistMap = new Map(artists.map((a) => [a.name.toLowerCase(), a]));
+  const monthPrefix = isoDate(shown).slice(0, 7);
+  const genders = new Map(getArtistsList().map((a) => [a.name.toLowerCase(), a.gender]));
+  const genderOf = (r) => genders.get((r.artist || '').toLowerCase());
+  const genderFilter = $('#sched-gender').value;
+  const search = $('#sched-search').value.trim().toLowerCase();
 
-  const genderFilter = $('#sched-gender')?.value || '';
-  const searchFilter = $('#sched-search')?.value.trim().toLowerCase() || '';
-
-  const monthReleases = releases.filter((r) => {
-    if (!r.date || !r.date.startsWith(monthPrefix)) return false;
-
-    if (genderFilter) {
-      const art = artistMap.get((r.artist || '').toLowerCase());
-      if (!art || art.gender !== genderFilter) return false;
-    }
-
-    if (searchFilter) {
-      const haystack = `${r.artist} ${r.title} ${r.title_track}`.toLowerCase();
-      if (!haystack.includes(searchFilter)) return false;
-    }
-
-    return true;
+  const releases = getReleasesList().filter((r) => {
+    if (!r.date?.startsWith(monthPrefix)) return false;
+    if (genderFilter && genderOf(r) !== genderFilter) return false;
+    return !search || `${r.artist} ${r.title} ${r.title_track}`.toLowerCase().includes(search);
   });
+  releases.sort((a, b) => a.date.localeCompare(b.date) || a.id - b.id);
 
-  monthReleases.sort((a, b) => a.date.localeCompare(b.date) || a.id - b.id);
+  $('#sched-count').textContent = `${releases.length} releases`;
 
-  countEl.textContent = `${monthReleases.length} releases`;
-
-  if (!monthReleases.length) {
-    box.appendChild(el('p', { class: 'empty' }, `No releases scheduled for ${monthLabel()}.`));
+  if (!releases.length) {
+    box.appendChild(el('p', { class: 'empty' }, `No releases scheduled for ${label}.`));
     return;
   }
 
-  const now = new Date();
-  const todayStr = `${now.getFullYear()}-${pad2(now.getMonth() + 1)}-${pad2(now.getDate())}`;
-
-  const table = el('table');
-  const thead = el('thead');
-  const headRow = el('tr');
-  ['Date', 'Day', 'Artist', 'Title', 'Title Track', 'Links'].forEach((col) => {
-    headRow.appendChild(el('th', { scope: 'col' }, col));
-  });
-  thead.appendChild(headRow);
-  table.appendChild(thead);
-
-  const tbody = el('tbody');
-
-  monthReleases.forEach((r) => {
-    const isToday = r.date === todayStr;
-    const tr = el('tr', { class: isToday ? 'is-today' : r.date < todayStr ? 'is-past' : '' });
-
-    const tdDate = el('td', { class: 'date nowrap' });
-    tdDate.appendChild(document.createTextNode(r.date));
-    tdDate.appendChild(getRelativeDateBadge(r.date));
-    tr.appendChild(tdDate);
-
-    tr.appendChild(el('td', { class: 'muted nowrap' }, getDayOfWeek(r.date)));
-
-    const tdArtist = el('td');
-    tdArtist.appendChild(el('span', { class: 'artist-name' }, r.artist));
-
-    const artObj = artistMap.get((r.artist || '').toLowerCase());
-    if (artObj?.gender) {
-      tdArtist.appendChild(el('span', { class: `badge badge-gap ${artObj.gender}` }, artObj.gender));
-    }
-    tr.appendChild(tdArtist);
-
-    tr.appendChild(el('td', { class: 'title-cell' }, r.title));
-
-    const tdTrack = el('td');
-    if (r.title_track && r.title_track !== r.title) {
-      tdTrack.appendChild(el('span', { class: 'ink' }, r.title_track));
-    } else {
-      tdTrack.appendChild(el('span', { class: 'muted' }, '—'));
-    }
-    tr.appendChild(tdTrack);
-
-    tr.appendChild(renderReleaseLinks(r));
-
-    tbody.appendChild(tr);
-  });
-
-  table.appendChild(tbody);
-  const wrap = tableWrap(table, `Release schedule for ${monthLabel()}`);
+  const today = isoDate(new Date());
+  const rows = releases.map((r) => scheduleRow(r, genderOf(r), today));
+  const wrap = dataTable(`Release schedule for ${label}`, ['Date', 'Day', 'Artist', 'Title', 'Title Track', 'Links'], rows);
   box.appendChild(wrap);
   scrollToToday(wrap);
 }
@@ -139,43 +83,26 @@ function scrollToToday(wrap) {
   wrap.scrollTop += anchor.getBoundingClientRect().top - wrap.getBoundingClientRect().top - headHeight;
 }
 
+function showMonth(year, month) {
+  shown = monthStart(year, month);
+  renderSchedule();
+}
+
 export function initSchedule() {
-  $('#sched-prev-month')?.addEventListener('click', () => {
-    currentMonth--;
-    if (currentMonth < 1) {
-      currentMonth = 12;
-      currentYear--;
-    }
-    renderSchedule();
-  });
-
-  $('#sched-next-month')?.addEventListener('click', () => {
-    currentMonth++;
-    if (currentMonth > 12) {
-      currentMonth = 1;
-      currentYear++;
-    }
-    renderSchedule();
-  });
-
-  $('#sched-today-btn')?.addEventListener('click', () => {
-    currentYear = new Date().getFullYear();
-    currentMonth = new Date().getMonth() + 1;
-    renderSchedule();
-  });
-
-  $('#sched-gender')?.addEventListener('change', renderSchedule);
+  $('#sched-prev-month').addEventListener('click', () => showMonth(shown.getFullYear(), shown.getMonth() - 1));
+  $('#sched-next-month').addEventListener('click', () => showMonth(shown.getFullYear(), shown.getMonth() + 1));
+  $('#sched-today-btn').addEventListener('click', () => showMonth(new Date().getFullYear(), new Date().getMonth()));
+  $('#sched-gender').addEventListener('change', renderSchedule);
 
   const searchInput = $('#sched-search');
   const clearBtn = $('#sched-search-clear');
   const debouncedRender = debounce(renderSchedule, 150);
 
-  searchInput?.addEventListener('input', () => {
-    if (clearBtn) clearBtn.hidden = !searchInput.value;
+  searchInput.addEventListener('input', () => {
+    clearBtn.hidden = !searchInput.value;
     debouncedRender();
   });
-
-  clearBtn?.addEventListener('click', () => {
+  clearBtn.addEventListener('click', () => {
     searchInput.value = '';
     clearBtn.hidden = true;
     renderSchedule();

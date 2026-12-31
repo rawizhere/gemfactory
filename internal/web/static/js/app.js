@@ -1,4 +1,4 @@
-import { $, $$, el, api, bindRovingTabs, initToasts } from './api.js';
+import { $, $$, el, api, latestGet, bindRovingTabs, initToasts } from './api.js';
 import { initArtists, loadArtists, setArtistSelectCallback, setArtistsChangedCallback, setReleaseCounts } from './artists.js';
 import { initReleases, loadReleases, filterByArtist, setReleasesLoadedCallback, computeReleaseCounts } from './releases.js';
 import { initSchedule, renderSchedule } from './schedule.js';
@@ -8,7 +8,7 @@ import { initPalette, setPaletteTabCallback } from './palette.js';
 
 let keyRejected = false;
 let lastWarnings = [];
-let statsController = null;
+const fetchStats = latestGet('/api/stats');
 
 function setKeyRejected(val) {
   keyRejected = !!val;
@@ -46,7 +46,6 @@ function renderWarnings(warnings) {
   lastWarnings = warnings || [];
   const box = $('#stats-warnings');
   const dot = $('#system-stats .status-dot');
-  if (!box) return;
   box.textContent = '';
   const all = keyRejected
     ? [...lastWarnings, { text: 'Gemini rejects the API key', tab: 'settings/translation' }]
@@ -60,17 +59,13 @@ function renderWarnings(warnings) {
     });
     box.appendChild(b);
   });
-  dot?.classList.toggle('warn', all.length > 0);
+  dot.classList.toggle('warn', all.length > 0);
 }
 
 async function updateStats() {
   const statsEl = $('#stats-summary');
-  if (!statsEl) return;
-  statsController?.abort();
-  const controller = new AbortController();
-  statsController = controller;
   try {
-    const stats = await api('GET', '/api/stats', undefined, { signal: controller.signal });
+    const stats = await fetchStats();
     if (stats) {
       statsEl.textContent = `${stats.artists} artists (${stats.active_artists} active) · ${stats.releases} releases · ${stats.storage_formatted || '0 B'} stored`;
       renderWarnings(stats.warnings || []);
@@ -78,7 +73,7 @@ async function updateStats() {
   } catch (err) {
     if (err.name === 'AbortError') return;
     statsEl.textContent = 'Server unreachable';
-    $('#system-stats .status-dot')?.classList.add('warn');
+    $('#system-stats .status-dot').classList.add('warn');
   }
 }
 

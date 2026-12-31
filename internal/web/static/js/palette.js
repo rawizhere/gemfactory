@@ -11,11 +11,9 @@ export function setPaletteTabCallback(cb) {
   onSwitchTab = cb;
 }
 
-export function openPalette() {
+function openPalette() {
   const dialog = $('#cmd-palette');
   const input = $('#palette-input');
-  if (!dialog || !input) return;
-
   dialog.showModal();
   input.setAttribute('aria-expanded', 'true');
   input.value = '';
@@ -23,39 +21,27 @@ export function openPalette() {
   input.focus();
 }
 
-export function closePalette() {
-  const dialog = $('#cmd-palette');
-  if (dialog?.open) {
-    dialog.close();
-  }
+function closePalette() {
+  $('#cmd-palette').close();
 }
 
 function getAvailableActions() {
+  const navigation = ['Schedule', 'Releases', 'Artists', 'Cookies', 'Settings'].map((name) => (
+    { title: `Go to ${name}`, type: 'Navigation', action: () => onSwitchTab?.(name.toLowerCase()) }
+  ));
   return [
-    { title: 'Go to Schedule', type: 'Navigation', action: () => onSwitchTab?.('schedule') },
-    { title: 'Go to Releases', type: 'Navigation', action: () => onSwitchTab?.('releases') },
-    { title: 'Go to Artists', type: 'Navigation', action: () => onSwitchTab?.('artists') },
-    { title: 'Go to Cookies', type: 'Navigation', action: () => onSwitchTab?.('cookies') },
-    { title: 'Go to Settings', type: 'Navigation', action: () => onSwitchTab?.('settings') },
+    ...navigation,
     {
       title: 'Run Web Scraper',
       type: 'Action',
       action: () => {
         onSwitchTab?.('releases');
         $('.parser-card').open = true;
-        $('#parse-month')?.focus();
+        $('#parse-month').focus();
       },
     },
-    {
-      title: 'Export Artists (CSV)',
-      type: 'Export',
-      action: () => $('#artist-export')?.click(),
-    },
-    {
-      title: 'Export Releases (CSV)',
-      type: 'Export',
-      action: () => $('#rel-export')?.click(),
-    },
+    { title: 'Export Artists (CSV)', type: 'Export', action: () => $('#artist-export').click() },
+    { title: 'Export Releases (CSV)', type: 'Export', action: () => $('#rel-export').click() },
     {
       title: 'Clean Downloads Storage',
       type: 'Storage',
@@ -68,59 +54,39 @@ function getAvailableActions() {
   ];
 }
 
+function showReleasesOf(artist) {
+  return () => {
+    onSwitchTab?.('releases');
+    filterByArtist(artist);
+  };
+}
+
+function findItems(q) {
+  const matches = (text) => text.toLowerCase().includes(q);
+  const found = getAvailableActions().filter((a) => matches(a.title));
+  if (q) {
+    found.push(
+      ...getArtistsList().filter((a) => matches(a.name))
+        .map((a) => ({ title: a.name, type: 'Artist', action: showReleasesOf(a.name) })),
+      ...getReleasesList().filter((r) => matches(`${r.artist} - ${r.title}`))
+        .map((r) => ({ title: `${r.artist} — ${r.title} (${r.date})`, type: 'Release', action: showReleasesOf(r.artist) })),
+    );
+  }
+  return found.slice(0, 15);
+}
+
+function runItem(item) {
+  closePalette();
+  item.action();
+}
+
 function renderPaletteResults(query) {
   const container = $('#palette-results');
-  if (!container) return;
   container.textContent = '';
-  $('#palette-input')?.removeAttribute('aria-activedescendant');
-  const q = query.trim().toLowerCase();
-
-  const actions = getAvailableActions();
-  const artists = getArtistsList();
-  const releases = getReleasesList();
-
-  items = [];
-  const limit = 15;
-
-  for (const act of actions) {
-    if (items.length >= limit) break;
-    if (!q || act.title.toLowerCase().includes(q)) {
-      items.push(act);
-    }
-  }
-
-  if (q) {
-    for (const a of artists) {
-      if (items.length >= limit) break;
-      if (a.name.toLowerCase().includes(q)) {
-        items.push({
-          title: a.name,
-          type: 'Artist',
-          action: () => {
-            onSwitchTab?.('releases');
-            filterByArtist(a.name);
-          },
-        });
-      }
-    }
-
-    for (const r of releases) {
-      if (items.length >= limit) break;
-      if (`${r.artist} - ${r.title}`.toLowerCase().includes(q)) {
-        items.push({
-          title: `${r.artist} — ${r.title} (${r.date})`,
-          type: 'Release',
-          action: () => {
-            onSwitchTab?.('releases');
-            filterByArtist(r.artist);
-          },
-        });
-      }
-    }
-  }
+  $('#palette-input').removeAttribute('aria-activedescendant');
+  items = findItems(query.trim().toLowerCase());
 
   if (!items.length) {
-    $('#palette-input')?.removeAttribute('aria-activedescendant');
     container.appendChild(el('div', { class: 'empty empty-compact' }, 'No matching commands or items.'));
     return;
   }
@@ -128,41 +94,27 @@ function renderPaletteResults(query) {
   if (selectedIndex >= items.length) selectedIndex = 0;
 
   items.forEach((item, idx) => {
-    const itemEl = el('div', {
-      class: `palette-item ${idx === selectedIndex ? 'selected' : ''}`,
-      role: 'option',
-      id: `palette-opt-${idx}`,
-      'aria-selected': String(idx === selectedIndex),
-    });
-
-    itemEl.appendChild(el('span', null, item.title));
-    itemEl.appendChild(el('span', { class: 'item-type' }, item.type));
-
-    itemEl.addEventListener('click', () => {
-      closePalette();
-      item.action();
-    });
-
+    const itemEl = el('div', { class: 'palette-item', role: 'option', id: `palette-opt-${idx}` }, [
+      el('span', null, item.title),
+      el('span', { class: 'item-type' }, item.type),
+    ]);
+    itemEl.addEventListener('click', () => runItem(item));
     itemEl.addEventListener('mouseenter', () => {
       selectedIndex = idx;
       updateSelection();
     });
-
     container.appendChild(itemEl);
   });
-  $('#palette-input')?.setAttribute('aria-activedescendant', `palette-opt-${selectedIndex}`);
+  updateSelection();
 }
 
 function updateSelection() {
-  const resultEls = $$('#palette-results .palette-item');
-  resultEls.forEach((el, idx) => {
-    el.classList.toggle('selected', idx === selectedIndex);
-    el.setAttribute('aria-selected', String(idx === selectedIndex));
-    if (idx === selectedIndex) {
-      el.scrollIntoView({ block: 'nearest' });
-    }
+  $$('#palette-results .palette-item').forEach((node, idx) => {
+    node.classList.toggle('selected', idx === selectedIndex);
+    node.setAttribute('aria-selected', String(idx === selectedIndex));
+    if (idx === selectedIndex) node.scrollIntoView({ block: 'nearest' });
   });
-  $('#palette-input')?.setAttribute('aria-activedescendant', `palette-opt-${selectedIndex}`);
+  $('#palette-input').setAttribute('aria-activedescendant', `palette-opt-${selectedIndex}`);
 }
 
 function isOutsideDialog(dialog, e) {
@@ -173,25 +125,23 @@ function isOutsideDialog(dialog, e) {
 export function initPalette() {
   const input = $('#palette-input');
   const dialog = $('#cmd-palette');
-  const openBtn = $('#open-palette');
-  const closeBtn = $('#palette-close');
 
-  openBtn?.addEventListener('click', openPalette);
-  dialog?.addEventListener('close', () => {
-    input?.setAttribute('aria-expanded', 'false');
-    input?.removeAttribute('aria-activedescendant');
+  $('#open-palette').addEventListener('click', openPalette);
+  dialog.addEventListener('close', () => {
+    input.setAttribute('aria-expanded', 'false');
+    input.removeAttribute('aria-activedescendant');
   });
 
   if (!('commandForElement' in HTMLButtonElement.prototype)) {
-    closeBtn?.addEventListener('click', closePalette);
+    $('#palette-close').addEventListener('click', closePalette);
   }
   // Fallback for browsers without closedby="any" using pointerdown+pointerup to ignore drags.
   if (!('closedBy' in HTMLDialogElement.prototype)) {
     let downOnBackdrop = false;
-    dialog?.addEventListener('pointerdown', (e) => {
+    dialog.addEventListener('pointerdown', (e) => {
       downOnBackdrop = e.target === dialog && isOutsideDialog(dialog, e);
     });
-    dialog?.addEventListener('pointerup', (e) => {
+    dialog.addEventListener('pointerup', (e) => {
       if (downOnBackdrop && e.target === dialog && isOutsideDialog(dialog, e)) {
         closePalette();
       }
@@ -199,38 +149,30 @@ export function initPalette() {
     });
   }
 
-  input?.addEventListener('input', () => {
+  input.addEventListener('input', () => {
     selectedIndex = 0;
     renderPaletteResults(input.value);
   });
 
-  input?.addEventListener('keydown', (e) => {
-    if (e.key === 'ArrowDown') {
+  input.addEventListener('keydown', (e) => {
+    const step = { ArrowDown: 1, ArrowUp: -1 }[e.key];
+    if (step) {
       e.preventDefault();
       if (items.length) {
-        selectedIndex = (selectedIndex + 1) % items.length;
-        updateSelection();
-      }
-    } else if (e.key === 'ArrowUp') {
-      e.preventDefault();
-      if (items.length) {
-        selectedIndex = (selectedIndex - 1 + items.length) % items.length;
+        selectedIndex = (selectedIndex + step + items.length) % items.length;
         updateSelection();
       }
     } else if (e.key === 'Enter') {
       if (e.isComposing || e.keyCode === 229) return;
       e.preventDefault();
-      if (items[selectedIndex]) {
-        closePalette();
-        items[selectedIndex].action();
-      }
+      if (items[selectedIndex]) runItem(items[selectedIndex]);
     }
   });
 
   window.addEventListener('keydown', (e) => {
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
       e.preventDefault();
-      if (dialog?.open) {
+      if (dialog.open) {
         closePalette();
       } else {
         openPalette();
