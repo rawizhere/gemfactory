@@ -158,16 +158,15 @@ func TestSlowChatDelaysOnlyItself(t *testing.T) {
 }
 
 func TestCDNFallbackAsksYouTubeAgainWhenTheSavedInfoFails(t *testing.T) {
-	saved := filepath.Join(t.TempDir(), "x.info.json")
-	require.NoError(t, os.WriteFile(saved, []byte(`{"url": "https://example.com/v"}`), 0644))
+	saved := []byte(`{"url": "https://example.com/v"}`)
 	f := &fakeYTDLP{fail: errors.New("no info")}
 	s := newFakeService(t, f)
 
-	err := s.ytdlp.downloadWithFallbackCDN(context.Background(), dlOpts{req: ClipRequest{URL: shortURL}, infoPath: saved}, errVideoServerDown)
+	err := s.ytdlp.downloadWithFallbackCDN(context.Background(), dlOpts{req: ClipRequest{URL: shortURL}, info: saved}, errVideoServerDown)
 	require.ErrorIs(t, err, errVideoServerDown)
 	require.Equal(t, 1, f.count("-J"))
 
-	require.Error(t, s.ytdlp.downloadFallbackFirst(context.Background(), dlOpts{req: ClipRequest{URL: shortURL}, out: filepath.Join(t.TempDir(), "x.mp4"), infoPath: saved}))
+	require.Error(t, s.ytdlp.downloadFallbackFirst(context.Background(), dlOpts{req: ClipRequest{URL: shortURL}, out: filepath.Join(t.TempDir(), "x.mp4"), info: saved}))
 	require.Equal(t, 2, f.count("-J"))
 }
 
@@ -248,10 +247,35 @@ func TestWaitingJobStartsWhenConcurrencyGrows(t *testing.T) {
 		t.Fatal("the second job must wait at a limit of 1")
 	case <-time.After(50 * time.Millisecond):
 	}
-	require.NoError(t, cfg.Set(ctx, settings.DownloadConcurrency.Name, "2"))
+	require.NoError(t, cfg.SetMany(ctx, map[string]string{settings.DownloadConcurrency.Name: "2"}))
 	select {
 	case <-got:
 	case <-time.After(5 * time.Second):
 		t.Fatal("the waiting job did not notice the new limit")
 	}
+}
+
+func TestLongUploadKeepsItsFilesAndOneOrderEntry(t *testing.T) {
+	s := newFakeService(t, &fakeYTDLP{})
+	req := DirectRequest(shortURL, "")
+	upload := slowUpload{newRecorder(), make(chan struct{}), make(chan struct{})}
+	require.NoError(t, s.Submit(context.Background(), req, upload))
+	<-upload.started
+
+	s.mu.Lock()
+	for _, j := range s.jobs {
+		j.finishedAt = time.Now().Add(-time.Hour)
+	}
+	s.mu.Unlock()
+	_, removed, err := s.CleanStorage()
+	require.NoError(t, err)
+	require.Zero(t, removed, "an upload longer than the grace period still needs its file")
+	close(upload.finish)
+
+	w := newRecorder()
+	require.NoError(t, s.Submit(context.Background(), req, w))
+	w.wait(t)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	require.Len(t, s.order, 1)
 }

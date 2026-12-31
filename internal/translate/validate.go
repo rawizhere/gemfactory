@@ -7,53 +7,39 @@ import (
 	"unicode"
 )
 
-// checkTarget fails when more than a quarter of the lines stayed out of targetLang (refusals, untranslated output).
-func checkTarget(src, res []string, targetLang string) error {
-	total, bad, _ := scoreValidation(src, res, targetLang)
-	if total > 0 && bad*4 <= total {
-		return nil
-	}
-	return fmt.Errorf("output failed %s language validation: %d of %d lines rejected", targetLang, bad, total)
+// RejectedError keeps the rejected lines for the log; subtitle text stays out of the message.
+type RejectedError struct {
+	Lines []string
+	total int
+	lang  string
 }
 
-func scoreValidation(src, res []string, targetLang string) (total, bad int, samples []string) {
-	const maxRejectedSamples = 5
-	for i, out := range res {
-		srcLine := ""
-		if i < len(src) {
-			srcLine = src[i]
-		}
-		if linePassesTarget(srcLine, out, targetLang) {
+func (e *RejectedError) Error() string {
+	return fmt.Sprintf("output failed %s language validation: %d of %d lines rejected", e.lang, len(e.Lines), e.total)
+}
+
+func checkTarget(lines []string, targetLang string) error {
+	lang, _, _ := strings.Cut(strings.ToLower(strings.TrimSpace(targetLang)), "-")
+	var bad []string
+	checked := 0
+	for _, line := range lines {
+		if !strings.ContainsFunc(line, unicode.IsLetter) {
 			continue
 		}
-		bad++
-		if len(samples) < maxRejectedSamples {
-			samples = append(samples, fmt.Sprintf("%d", i+1))
+		checked++
+		if !hasTargetScript(line, lang) {
+			bad = append(bad, line)
 		}
 	}
-	return len(res), bad, samples
+	if len(lines) > 0 && (checked-len(bad))*4 >= checked {
+		return nil
+	}
+	return &RejectedError{Lines: bad, total: checked, lang: targetLang}
 }
 
-// TextLooksTarget reports whether already-translated lines (e.g. YouTube auto-translate) are mostly in targetLang.
+// TextLooksTarget reports whether already-translated lines (e.g. YouTube auto-translate) are in targetLang.
 func TextLooksTarget(lines []string, targetLang string) bool {
-	return checkTarget(make([]string, len(lines)), lines, targetLang) == nil
-}
-
-func linePassesTarget(srcLine, line, targetLang string) bool {
-	srcLine = speakerTagRe.ReplaceAllString(strings.TrimSpace(srcLine), "")
-	body := speakerTagRe.ReplaceAllString(strings.TrimSpace(line), "")
-
-	if body == "" {
-		return srcLine == ""
-	}
-	if contextOnlyCaption(body) || keptNameLine(srcLine, body) {
-		return true
-	}
-	if looksLikePassthrough(srcLine, body) && (targetLang != "ru" || !inTargetScript(body, targetLang)) {
-		return false
-	}
-
-	return hasTargetScript(body, strings.ToLower(strings.TrimSpace(strings.SplitN(targetLang, "-", 2)[0])))
+	return checkTarget(lines, targetLang) == nil
 }
 
 func hasTargetScript(body, lang string) bool {
@@ -78,70 +64,6 @@ func hasTargetScript(body, lang string) bool {
 	}
 }
 
-// contextOnlyCaption passes sound-effect and description cues like "[신기]" or "Wow!" that translation cannot improve.
-func contextOnlyCaption(body string) bool {
-	rest := strings.TrimSpace(bracketGroupRe.ReplaceAllString(body, ""))
-	if rest == "" || !strings.ContainsFunc(rest, unicode.IsLetter) {
-		return true
-	}
-	return interjectionRe.MatchString(rest)
-}
-
-// keptNameLine passes a line that is only a name or acronym the prompt keeps in Latin ("TWICE!", "MBTI?", "aespa").
-func keptNameLine(srcLine, body string) bool {
-	words := strings.FieldsFunc(body, isNotWordRune)
-	if len(words) == 0 || len(words) > 3 {
-		return false
-	}
-	allCaps := true
-	for _, w := range words {
-		for _, r := range w {
-			if r >= 128 {
-				return false
-			}
-		}
-		if len([]rune(w)) < 2 || strings.ToUpper(w) != w {
-			allCaps = false
-		}
-	}
-	if allCaps {
-		return true
-	}
-	srcWords := strings.FieldsFunc(srcLine, isNotWordRune)
-	return len(words) == 1 && len(srcWords) == 1 && strings.EqualFold(words[0], srcWords[0])
-}
-
-func isNotWordRune(r rune) bool {
-	return !unicode.IsLetter(r) && !unicode.IsDigit(r)
-}
-
-func looksLikePassthrough(srcLine, out string) bool {
-	if srcLine == "" || out == "" {
-		return false
-	}
-	srcWords := wordSet(srcLine)
-	if len(srcWords) == 0 {
-		return false
-	}
-	outLower := strings.ToLower(out)
-	hit := 0
-	for w := range srcWords {
-		if strings.Contains(outLower, w) {
-			hit++
-		}
-	}
-	return hit*2 >= len(srcWords)
-}
-
-func wordSet(s string) map[string]struct{} {
-	set := make(map[string]struct{})
-	for _, w := range strings.Fields(strings.ToLower(s)) {
-		w = strings.Trim(w, ".,!?\"'()[]")
-		set[w] = struct{}{}
-	}
-	return set
-}
-
 // SanitizeTypography normalizes dashes, quotes and spaces, dropping zero-width chars that render as tofu boxes.
 func SanitizeTypography(s string) string {
 	var sb strings.Builder
@@ -164,30 +86,65 @@ func SanitizeTypography(s string) string {
 	return sb.String()
 }
 
-func preserveSpeakerTags(original, translated []string) []string {
-	out := make([]string, len(translated))
-	for i, tr := range translated {
-		tr = SanitizeTypography(tr)
-		if i >= len(original) {
-			out[i] = tr
-			continue
-		}
-		orig := original[i]
-		if match := speakerTagRe.FindString(orig); match != "" {
-			tag := strings.TrimSpace(match)
-			trTrim := strings.TrimSpace(tr)
-			if !strings.HasPrefix(trTrim, tag) && !strings.HasPrefix(trTrim, "[") && !strings.HasPrefix(trTrim, "(") {
-				out[i] = tag + " " + trTrim
-			} else {
-				out[i] = tr
-			}
+var postTokenRe = regexp.MustCompile(`https?://[^\s<>()«»"]+|[#@][\p{L}\p{M}\p{N}_]+`)
+
+// restoreTokens puts back the hashtags, mentions and links the model changed.
+// It gives up when some were dropped or added, because the pairs are unknown then.
+func restoreTokens(original, translated string) string {
+	kept := map[string]int{}
+	for _, tok := range postTokenRe.FindAllString(translated, -1) {
+		kept[tok]++
+	}
+	var lost []string
+	same := map[string]int{}
+	for _, tok := range postTokenRe.FindAllString(original, -1) {
+		if same[tok] < kept[tok] {
+			same[tok]++
 		} else {
-			out[i] = tr
+			lost = append(lost, tok)
 		}
 	}
-	return out
+	var changed []string
+	seen := map[string]int{}
+	for _, tok := range postTokenRe.FindAllString(translated, -1) {
+		if seen[tok]++; seen[tok] > same[tok] {
+			changed = append(changed, tok)
+		}
+	}
+	if len(lost) != len(changed) {
+		return translated
+	}
+	for i := range lost {
+		if lost[i][0] != changed[i][0] {
+			return translated
+		}
+	}
+	clear(seen)
+	next := 0
+	return postTokenRe.ReplaceAllStringFunc(translated, func(tok string) string {
+		if seen[tok]++; seen[tok] <= same[tok] {
+			return tok
+		}
+		next++
+		return lost[next-1]
+	})
 }
 
-var speakerTagRe = regexp.MustCompile(`^(\[[^\]]+\]|\([^\)]+\)|[A-Za-z0-9_가-힣]+:)\s*`)
-var bracketGroupRe = regexp.MustCompile(`\[[^]]*\]`)
-var interjectionRe = regexp.MustCompile(`^[-–—!?.\s]*[A-Za-z]{1,5}[-–—!?.\s]*$`)
+func preserveSpeakerTags(original, translated []string) []string {
+	for i, tr := range translated {
+		tag := strings.TrimSpace(speakerTagRe.FindString(original[i]))
+		speech := original[i][len(speakerTagRe.FindString(original[i])):]
+		// "Host: Hi" may come back as "Ведущий: Привет"; a label the speech itself starts with stays.
+		if strings.HasSuffix(tag, ":") && !strings.HasPrefix(tr, tag) && !labelRe.MatchString(speech) {
+			tr = labelRe.ReplaceAllString(tr, "")
+		}
+		if tag != "" && !strings.HasPrefix(tr, tag) && !strings.HasPrefix(tr, "[") && !strings.HasPrefix(tr, "(") {
+			translated[i] = tag + " " + tr
+		}
+	}
+	return translated
+}
+
+var labelRe = regexp.MustCompile(`^[\p{L}\p{N}_]*\p{L}[\p{L}\p{N}_]*:\s+`)
+
+var speakerTagRe = regexp.MustCompile(`^(\[[^\]]+\]|\([^\)]+\)|[0-9]*[A-Za-z_가-힣][A-Za-z0-9_가-힣]*:)\s*`)

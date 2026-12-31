@@ -42,11 +42,7 @@ type probeOutput struct {
 	} `json:"format"`
 }
 
-// Probe runs ffprobe once and returns the first video and audio stream details.
-func Probe(path string) (*Info, error) {
-	return ProbeContext(context.Background(), path)
-}
-
+// ProbeContext runs ffprobe once and returns the first video and audio stream details.
 func ProbeContext(ctx context.Context, path string) (*Info, error) {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()

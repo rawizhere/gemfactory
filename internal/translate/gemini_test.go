@@ -106,21 +106,21 @@ func TestInTargetScript(t *testing.T) {
 }
 
 func TestUnicodeScriptValidation(t *testing.T) {
-	require.True(t, linePassesTarget("Hello world", "안녕하세요", "ko"))
-	require.False(t, linePassesTarget("Hello world", "Привет мир", "ko"))
+	require.True(t, hasTargetScript("안녕하세요", "ko"))
+	require.False(t, hasTargetScript("Привет мир", "ko"))
 
-	require.True(t, linePassesTarget("Hello world", "Привіт світ", "uk"))
-	require.False(t, linePassesTarget("Hello world", "こんにちは", "uk"))
+	require.True(t, hasTargetScript("Привіт світ", "uk"))
+	require.False(t, hasTargetScript("こんにちは", "uk"))
 
-	require.True(t, linePassesTarget("Hello world", "こんにちは", "ja"))
-	require.True(t, linePassesTarget("Hello world", "カタカナ", "ja"))
-	require.False(t, linePassesTarget("Hello world", "안녕하세요", "ja"))
+	require.True(t, hasTargetScript("こんにちは", "ja"))
+	require.True(t, hasTargetScript("カタカナ", "ja"))
+	require.False(t, hasTargetScript("안녕하세요", "ja"))
 
-	require.True(t, linePassesTarget("Hello world", "你好世界", "zh"))
-	require.False(t, linePassesTarget("Hello world", "こんにちは", "zh"))
+	require.True(t, hasTargetScript("你好世界", "zh"))
+	require.False(t, hasTargetScript("こんにちは", "zh"))
 
-	require.True(t, linePassesTarget("Hello world", "Привет мир", "ru"))
-	require.False(t, linePassesTarget("Hello world", "Hello there", "ru"))
+	require.True(t, hasTargetScript("Привет мир", "ru"))
+	require.False(t, hasTargetScript("Hello there", "ru"))
 }
 
 func TestCatalogCacheKeyedByAPIKey(t *testing.T) {

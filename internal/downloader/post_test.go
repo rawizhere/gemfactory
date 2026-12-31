@@ -98,13 +98,13 @@ func TestResubmitDonePostDeliversWholeAlbum(t *testing.T) {
 	}
 	newPostManifest("title", nil, "caption", media).save(filepath.Join(dir, "ig_ABC123_post.json"))
 
-	s.jobs["ig_ABC123_full"] = &job{id: "ig_ABC123_full", videoID: "ig_ABC123", req: req, status: statusDone, result: Result{Media: media, Post: true}}
-
-	w := newRecorder()
-	require.NoError(t, s.Submit(context.Background(), req, w))
-	res := w.wait(t)
-	require.True(t, res.Post)
-	require.Equal(t, media, res.Media)
+	for range 2 {
+		w := newRecorder()
+		require.NoError(t, s.Submit(context.Background(), req, w))
+		res := w.wait(t)
+		require.True(t, res.Post)
+		require.Equal(t, media, res.Media)
+	}
 }
 
 func TestJobAccessIsRaceFree(t *testing.T) {
@@ -247,4 +247,34 @@ func TestTweetManifestWithoutTextIsRefetched(t *testing.T) {
 		t.Fatal("job did not finish")
 	}
 	require.EqualValues(t, 1, fetches.Load())
+}
+
+func TestUnavailableTweetSaysWhy(t *testing.T) {
+	for response, want := range map[string]string{
+		`{"__typename": "TweetTombstone"}`:                 "no data from X: the post is deleted or hidden",
+		`{"rest_id": "42", "legacy": {"full_text": "hi"}}`: "post has no photos or videos",
+	} {
+		s, _ := newTweetService(t, response)
+		require.Equal(t, want, failure(t, s, DirectRequest("https://x.com/u/status/42", "")))
+	}
+}
+
+func TestCaptionLanguagesGetSeparateJobs(t *testing.T) {
+	s := newTestService(t)
+	release := make(chan struct{})
+	stubTranslatePost(s, func(_, lang string) (string, error) { <-release; return "text in " + lang, nil })
+	dir := s.workbenchDir("tw_42")
+	p := filepath.Join(dir, "tw_42_1.jpg")
+	require.NoError(t, os.WriteFile(p, []byte("img"), 0644))
+	m := newPostManifest("원문", nil, "<b>원문</b>", []PostMedia{{Path: p}})
+	m.TweetText = "원문"
+	m.save(filepath.Join(dir, "tw_42_post.json"))
+
+	ru, en := newRecorder(), newRecorder()
+	for lang, w := range map[string]*recorder{"ru": ru, "en": en} {
+		require.NoError(t, s.Submit(context.Background(), ClipRequest{URL: "https://x.com/u/status/42", Shorts: true, CaptionLang: lang}, w))
+	}
+	close(release)
+	require.Equal(t, "<b>text in ru</b>", ru.wait(t).Caption)
+	require.Equal(t, "<b>text in en</b>", en.wait(t).Caption)
 }

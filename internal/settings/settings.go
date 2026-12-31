@@ -104,11 +104,6 @@ func (p *Provider) Invalidate() {
 	p.mu.Unlock()
 }
 
-// Set stores one value; see SetMany.
-func (p *Provider) Set(ctx context.Context, name, value string) error {
-	return p.SetMany(ctx, map[string]string{name: value})
-}
-
 // SetMany validates and stores the values together, then tells OnChange subscribers once if that worked.
 func (p *Provider) SetMany(ctx context.Context, values map[string]string) error {
 	if p == nil || p.repo == nil {
@@ -180,18 +175,12 @@ func (p *Provider) Int(ctx context.Context, k Key) int {
 	return n
 }
 
-// Bool reports whether the effective value of k is truthy.
+// Bool reports whether a boolean key is on; reading it already normalizes "1", "yes" and "on".
 func (p *Provider) Bool(ctx context.Context, k Key) bool {
-	return IsTruthy(p.Value(ctx, k))
+	return p.Value(ctx, k) == "true"
 }
 
-// AdminID returns the learned Telegram user ID of the configured admin, or 0 while it is unknown.
-func (p *Provider) AdminID(ctx context.Context, username string) int64 {
-	id, _ := p.AdminIDWithStatus(ctx, username)
-	return id
-}
-
-// AdminIDWithStatus is AdminID that tells "not learned yet" (0, nil) from "the config table could not be read" (0, error).
+// AdminIDWithStatus returns the admin's Telegram ID, telling "not learned yet" (0, nil) from "the config table could not be read" (0, error).
 func (p *Provider) AdminIDWithStatus(ctx context.Context, username string) (int64, error) {
 	vals, err := p.load(ctx)
 	owner, _ := resolve(vals, AdminChatOwner)
@@ -213,6 +202,3 @@ func (p *Provider) SetAdminIdentity(ctx context.Context, id int64, owner string)
 }
 
 func bareUsername(s string) string { return strings.TrimPrefix(strings.TrimSpace(s), "@") }
-
-// IsTruthy reports whether s is a truthy string ("1", "true", "yes", "on").
-func IsTruthy(s string) bool { return normalizeBool(strings.TrimSpace(s)) == "true" }

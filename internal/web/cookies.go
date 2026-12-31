@@ -1,7 +1,7 @@
 package web
 
 import (
-	"errors"
+	"cmp"
 	"net/http"
 	"regexp"
 	"strings"
@@ -17,20 +17,16 @@ var domainRe = regexp.MustCompile(`^[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?(\.[a-
 const netscapeHeader = "# Netscape HTTP Cookie File"
 
 var siteBundle = map[string]string{
-	"youtube.com":      "youtube.com",
 	"youtu.be":         "youtube.com",
 	"google.com":       "youtube.com",
 	"googlevideo.com":  "youtube.com",
 	"ytimg.com":        "youtube.com",
 	"gstatic.com":      "youtube.com",
-	"x.com":            "x.com",
 	"twitter.com":      "x.com",
 	"t.co":             "x.com",
 	"twimg.com":        "x.com",
-	"instagram.com":    "instagram.com",
 	"cdninstagram.com": "instagram.com",
 	"fbcdn.net":        "instagram.com",
-	"tiktok.com":       "tiktok.com",
 	"tiktokv.com":      "tiktok.com",
 	"tiktokcdn.com":    "tiktok.com",
 	"musical.ly":       "tiktok.com",
@@ -42,15 +38,8 @@ func effectiveDomain(raw string) string {
 		return ""
 	}
 	etld, err := publicsuffix.EffectiveTLDPlusOne(d)
-	if err != nil || !validDomain(etld) {
+	if err != nil {
 		return ""
-	}
-	return etld
-}
-
-func bundleDomain(etld string) string {
-	if target, ok := siteBundle[etld]; ok {
-		return target
 	}
 	return etld
 }
@@ -62,7 +51,7 @@ func partitionCookies(content string) (domains []string, bundles map[string]stri
 		if etld == "" {
 			continue
 		}
-		key := bundleDomain(etld)
+		key := cmp.Or(siteBundle[etld], etld)
 		if _, exists := linesByBundle[key]; !exists {
 			domains = append(domains, key)
 		}
@@ -94,24 +83,11 @@ func (s *Server) listCookies(w http.ResponseWriter, r *http.Request) {
 	out := make([]cookieItem, 0, len(cookies))
 
 	for _, c := range cookies {
-		rec, err := s.Cookies.GetByDomain(r.Context(), c.Domain)
-		if err != nil || rec == nil {
-			out = append(out, cookieItem{
-				Domain:    c.Domain,
-				UpdatedAt: c.UpdatedAt.Format("2006-01-02 15:04:05"),
-				Health:    "unknown",
-			})
-			continue
+		item := cookieItem{Domain: c.Domain, UpdatedAt: c.UpdatedAt.Format("2006-01-02 15:04:05"), Health: "unknown"}
+		if rec, err := s.Cookies.GetByDomain(r.Context(), c.Domain); err == nil && rec != nil {
+			item.CookieCount, item.Health, item.ExpiresInDays = cookieHealth(rec.Content, now)
 		}
-
-		count, health, days := cookieHealth(rec.Content, now)
-		out = append(out, cookieItem{
-			Domain:        c.Domain,
-			UpdatedAt:     c.UpdatedAt.Format("2006-01-02 15:04:05"),
-			CookieCount:   count,
-			Health:        health,
-			ExpiresInDays: days,
-		})
+		out = append(out, item)
 	}
 
 	writeJSON(w, http.StatusOK, out)
@@ -163,8 +139,8 @@ func (s *Server) upsertCookie(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "content is required", http.StatusBadRequest)
 		return
 	}
-	if err := validateNetscape(content); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+	if !strings.Contains(content, "Netscape HTTP Cookie File") && !strings.Contains(content, "\t") {
+		http.Error(w, "content must be in Netscape cookies format", http.StatusBadRequest)
 		return
 	}
 
@@ -193,20 +169,6 @@ func (s *Server) upsertCookie(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string][]string{"domains": domains})
-}
-
-func validateNetscape(content string) error {
-	hasHeader := strings.Contains(content, "Netscape HTTP Cookie File")
-	hasTabs := strings.Contains(content, "\t")
-	if !hasHeader && !hasTabs {
-		return errors.New("content must be in Netscape cookies format")
-	}
-	return nil
-}
-
-func DetectDomains(content string) []string {
-	domains, _ := partitionCookies(content)
-	return domains
 }
 
 func (s *Server) deleteCookie(w http.ResponseWriter, r *http.Request) {

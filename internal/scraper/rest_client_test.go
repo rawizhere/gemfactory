@@ -34,8 +34,8 @@ func fullPage(t *testing.T) string {
 	for i := range posts {
 		posts[i] = AlbumPost{
 			Link:    fmt.Sprintf("https://kpopofficial.com/album/%d", i),
-			Title:   albumTitle{Rendered: "Artist – Album"},
-			Content: albumContent{Rendered: "<p>May 24, 2026</p>"},
+			Title:   rendered{Rendered: "Artist – Album"},
+			Content: rendered{Rendered: "<p>May 24, 2026</p>"},
 		}
 	}
 	raw, err := json.Marshal(posts)
@@ -46,7 +46,7 @@ func fullPage(t *testing.T) string {
 func TestAlbumPagesEndOnlyOnInvalidPageNumber(t *testing.T) {
 	full := fullPage(t)
 	collect := func(s pageServer) (n int, err error) {
-		for posts, err := range newTestFetcher(s).httpClient.AlbumPages(t.Context(), time.Time{}, time.Time{}) {
+		for posts, err := range newTestFetcher(s).httpClient.AlbumPages(t.Context(), time.Time{}) {
 			if err != nil {
 				return n, err
 			}

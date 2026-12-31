@@ -46,19 +46,14 @@ type Server struct {
 	Deps
 	server *http.Server
 	logger *slog.Logger
-	assets *staticAssets
+	assets staticAssets
 }
 
 func NewServer(port string, logger *slog.Logger, deps Deps) *Server {
-	assets, err := newStaticAssets(staticFS, "static")
-	if err != nil && logger != nil {
-		logger.Error("Failed to initialize static assets", slog.Any("error", err))
-	}
-
 	s := &Server{
 		Deps:   deps,
 		logger: logger,
-		assets: assets,
+		assets: loadAssets(),
 	}
 
 	mux := http.NewServeMux()
@@ -140,6 +135,9 @@ func (s *Server) listArtists(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		s.fail(w, err)
 		return
+	}
+	if artists == nil {
+		artists = []model.Artist{}
 	}
 	writeJSON(w, http.StatusOK, artists)
 }
@@ -282,10 +280,8 @@ func (s *Server) getStats(w http.ResponseWriter, r *http.Request) {
 	storageFormatted := "0 B"
 	storageFiles := 0
 	if s.Downloads != nil {
-		if b, files, err := s.Downloads.GetStorageUsage(); err == nil {
-			storageFormatted = format.Bytes(b)
-			storageFiles = files
-		}
+		b, files := s.Downloads.GetStorageUsage()
+		storageFormatted, storageFiles = format.Bytes(b), files
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -397,26 +393,6 @@ func (s *Server) listReleases(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var names map[int]string
-	needLookup := false
-	for _, rel := range releases {
-		if rel.DisplayArtist == "" && rel.Artist == nil {
-			needLookup = true
-			break
-		}
-	}
-	if needLookup && s.Artists != nil {
-		artists, err := s.Artists.GetAll(r.Context())
-		if err != nil {
-			s.fail(w, err)
-			return
-		}
-		names = make(map[int]string, len(artists))
-		for _, a := range artists {
-			names[a.ArtistID] = a.Name
-		}
-	}
-
 	type row struct {
 		ID         int    `json:"id"`
 		Artist     string `json:"artist"`
@@ -433,9 +409,6 @@ func (s *Server) listReleases(w http.ResponseWriter, r *http.Request) {
 		artist := rel.DisplayArtist
 		if artist == "" && rel.Artist != nil {
 			artist = rel.Artist.Name
-		}
-		if artist == "" && names != nil {
-			artist = names[rel.ArtistID]
 		}
 		rows = append(rows, row{
 			ID:         rel.ReleaseID,

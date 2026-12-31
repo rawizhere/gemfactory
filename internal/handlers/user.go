@@ -196,7 +196,7 @@ func renderReleasesWidget(data releasesWidgetData) (string, error) {
 	if err := releasesWidgetTmpl.Execute(&buf, data); err != nil {
 		return "", err
 	}
-	if buf.Len() == 0 || buf.Len() > widgetMaxHTMLBytes {
+	if buf.Len() > widgetMaxHTMLBytes {
 		return "", fmt.Errorf("widget HTML size %d exceeds limit %d", buf.Len(), widgetMaxHTMLBytes)
 	}
 	if zlen := zlibCompressedLen(buf.Bytes()); zlen > widgetMaxZlibBytes {
@@ -207,10 +207,7 @@ func renderReleasesWidget(data releasesWidgetData) (string, error) {
 
 func zlibCompressedLen(b []byte) int {
 	var out bytes.Buffer
-	w, err := zlib.NewWriterLevel(&out, zlib.BestCompression)
-	if err != nil {
-		return len(b)
-	}
+	w, _ := zlib.NewWriterLevel(&out, zlib.BestCompression) // errs only on an invalid level
 	_, _ = w.Write(b)
 	_ = w.Close()
 	return out.Len()

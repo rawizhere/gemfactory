@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"hash/maphash"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -45,15 +46,9 @@ func (s *subtitles) forClip(ctx context.Context, meta *SourceMeta, r subtitleReq
 	}
 
 	fullVTT := filepath.Join(r.dir, "fullsubs_"+r.videoID+"."+track.SourceLang+".vtt")
-	unlock := lockSharedFile(fullVTT)
-	if _, err := os.Stat(fullVTT); errors.Is(err, os.ErrNotExist) {
-		err = s.fetchFull(ctx, r, track, fullVTT)
-		if err != nil {
-			unlock()
-			return "", "", err
-		}
+	if err := fetchOnce(fullVTT, func() error { return s.fetchFull(ctx, r, track, fullVTT) }); err != nil {
+		return "", "", err
 	}
-	unlock()
 	if _, err := os.Stat(fullVTT); err != nil {
 		return "", "", fmt.Errorf("language %q: %w", track.FinalLang, errNoSubtitles)
 	}
@@ -89,11 +84,21 @@ func (s *subtitles) translate(ctx context.Context, cfg translate.Config, title s
 	if err == nil {
 		return provider, nil
 	}
+	if ctx.Err() != nil {
+		return "", ctx.Err()
+	}
+	var lines []string
+	if rejected, ok := errors.AsType[*translate.RejectedError](err); ok {
+		lines = rejected.Lines[:min(len(rejected.Lines), 5)]
+	}
 	s.logger.Warn("llm translation failed, falling back to youtube auto-translate",
-		slog.String("video_id", r.videoID), slog.Any("error", err))
+		slog.String("video_id", r.videoID), slog.Any("error", err), slog.Any("rejected_lines", lines))
 	provider, yerr := s.youtubeTranslation(ctx, r, track)
+	if yerr != nil && ctx.Err() != nil {
+		return "", ctx.Err()
+	}
 	if yerr != nil {
-		return "", fmt.Errorf("%w; youtube fallback: %w", err, yerr)
+		return "", fmt.Errorf("%w: %w; youtube fallback: %v", errTranslation, err, yerr)
 	}
 	return provider + "-fallback", nil
 }
@@ -159,19 +164,17 @@ func (s *subtitles) youtubeTranslation(ctx context.Context, r subtitleRequest, t
 	// Auto-translate gets the bare language code, only Gemini gets the region.
 	tlang := normalizeLang(track.TargetLang)
 	fullVTT := filepath.Join(r.dir, "fullsubs_"+r.videoID+"."+track.SourceLang+"-"+tlang+".vtt")
-	unlock := lockSharedFile(fullVTT)
-	if _, err := os.Stat(fullVTT); err != nil {
+	err := fetchOnce(fullVTT, func() error {
 		trackURL := withTranslationLang(track.TrackURL, tlang)
-		derr := s.direct.download(ctx, trackURL, r.cookieFile, fullVTT)
-		if derr != nil && r.cookieFile != "" {
-			derr = s.direct.download(ctx, trackURL, "", fullVTT)
+		err := s.direct.download(ctx, trackURL, r.cookieFile, fullVTT)
+		if err != nil && r.cookieFile != "" {
+			err = s.direct.download(ctx, trackURL, "", fullVTT)
 		}
-		if derr != nil {
-			unlock()
-			return "", fmt.Errorf("youtube auto-translate: %w", derr)
-		}
+		return err
+	})
+	if err != nil {
+		return "", fmt.Errorf("youtube auto-translate: %w", err)
 	}
-	unlock()
 	// Trim beside outPath and swap in only after validation, so a failure leaves the source subtitles intact.
 	tmpPath := r.outPath + ".yt.tmp"
 	defer func() { _ = os.Remove(tmpPath) }()
@@ -209,22 +212,10 @@ func (s *subtitles) translateFile(ctx context.Context, cfg translate.Config, vtt
 	}
 	s.logger.Info("subtitles translated", slog.String("model", cfg.Model), slog.Int("lines", len(texts)), slog.String("target", track.TargetLang))
 
-	idx := 0
 	for i := range cues {
-		c := &cues[i]
-		out := make([]string, 0, len(c.lines))
-		for j := 0; j < len(c.lines) && idx < len(translated); j++ {
-			t := translate.SanitizeTypography(strings.TrimSpace(translated[idx]))
-			idx++
-			if t == "" {
-				t = c.lines[j]
-			}
-			out = append(out, t)
-		}
-		if len(out) == 0 {
-			out = c.lines
-		}
-		c.lines = strings.Split(splitDialogueLines(strings.Join(out, "\n")), "\n")
+		n := len(cues[i].lines)
+		cues[i].lines = []string{splitDialogueLines(strings.Join(translated[:n], "\n"))}
+		translated = translated[n:]
 	}
 	return "gemini/" + cfg.Model, os.WriteFile(vttPath, writeVTT(cues, track.TargetLang), 0644)
 }
@@ -338,34 +329,17 @@ func pickSourceLang(meta *SourceMeta, target string, pref []string) string {
 	return ""
 }
 
-var sharedFileLocks = struct {
-	mu sync.Mutex
-	m  map[string]*sharedRefLock
-}{m: map[string]*sharedRefLock{}}
+var (
+	sharedFileSeed  = maphash.MakeSeed()
+	sharedFileLocks [64]sync.Mutex
+)
 
-type sharedRefLock struct {
-	mu   sync.Mutex
-	refs int
-}
-
-func lockSharedFile(path string) func() {
-	sharedFileLocks.mu.Lock()
-	entry := sharedFileLocks.m[path]
-	if entry == nil {
-		entry = &sharedRefLock{}
-		sharedFileLocks.m[path] = entry
+func fetchOnce(path string, fetch func() error) error {
+	lock := &sharedFileLocks[maphash.String(sharedFileSeed, path)%uint64(len(sharedFileLocks))]
+	lock.Lock()
+	defer lock.Unlock()
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		return nil
 	}
-	entry.refs++
-	sharedFileLocks.mu.Unlock()
-
-	entry.mu.Lock()
-	return func() {
-		entry.mu.Unlock()
-		sharedFileLocks.mu.Lock()
-		entry.refs--
-		if entry.refs == 0 {
-			delete(sharedFileLocks.m, path)
-		}
-		sharedFileLocks.mu.Unlock()
-	}
+	return fetch()
 }

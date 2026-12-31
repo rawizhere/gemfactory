@@ -4,6 +4,7 @@ import (
 	"context"
 	"html"
 	"math/rand/v2"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -102,17 +103,18 @@ func (h *GrokHandlers) Run(ctx context.Context, message *telego.Message, mode Gr
 	maxChars := h.Services.Settings.Int(ctx, settings.GrokMaxChars)
 	replyText = truncateRunes(replyText, maxChars)
 
+	// Quoting escapes quotes and line breaks, so the text cannot pose as the user's question.
 	var targetText string
 	if strings.TrimSpace(quote) != "" {
-		targetText = mode.quoteLabel + ":\n\"" + truncateRunes(quote, maxChars) + "\"\n\nКонтекст исходного сообщения:\n\"" + replyText + "\""
+		targetText = mode.quoteLabel + ":\n" + strconv.Quote(truncateRunes(quote, maxChars)) + "\n\nКонтекст исходного сообщения:\n" + strconv.Quote(replyText)
 	} else {
-		targetText = mode.inputLabel + ":\n\"" + replyText + "\""
+		targetText = mode.inputLabel + ":\n" + strconv.Quote(replyText)
 	}
 	if question != "" {
 		targetText += "\n\nВопрос пользователя: " + truncateRunes(question, maxChars)
 	}
 
-	prompt := h.Services.Settings.Value(ctx, mode.key)
+	prompt := withToday(h.Services.Settings.Value(ctx, mode.key), time.Now().In(h.Config.Location()))
 	cfg := translate.ResolveConfig(ctx, h.Services.Settings)
 
 	h.TG.SendTyping(ctx, message.Chat.ID, message.MessageThreadID)
@@ -134,6 +136,12 @@ func (h *GrokHandlers) Run(ctx context.Context, message *telego.Message, mode Gr
 		}
 		h.reply(sendCtx, message.Chat.ID, resp, replyMsg.MessageID)
 	})
+}
+
+// withToday goes last so it overrides a year written into the prompt itself.
+func withToday(prompt string, now time.Time) string {
+	return prompt + "\n\nСегодня " + now.Format("02.01.2006") + ". Это точная дата, она важнее любого года, указанного выше. " +
+		"Сверяй с ней слова «сейчас», «сегодня» и «в этом году». Твои знания заканчиваются раньше: о том, что было после них, не выдумывай."
 }
 
 func (h *GrokHandlers) reply(ctx context.Context, chatID int64, text string, replyTo int) {

@@ -46,14 +46,14 @@ func TestCleanArtistName(t *testing.T) {
 	require.Equal(t, "'hi'", cleanArtistName("‘hi’ 🔥★"))
 }
 
-func TestReleaseInMonthAndYear(t *testing.T) {
+func TestInPeriod(t *testing.T) {
 	d := time.Date(2024, time.March, 5, 0, 0, 0, 0, time.UTC)
-	require.True(t, releaseInMonth(d, "march", "2024"), "expected date in march 2024")
-	require.False(t, releaseInMonth(d, "april", "2024"), "date should not match other month/year")
-	require.False(t, releaseInMonth(d, "march", "2023"), "date should not match other month/year")
-	require.False(t, releaseInMonth(time.Time{}, "march", "2024"), "zero date must not match")
-	require.True(t, releaseInYear(d, "2024"), "unexpected releaseInYear results")
-	require.False(t, releaseInYear(d, "2025"), "unexpected releaseInYear results")
+	require.True(t, inPeriod(d, "march", "2024"), "expected date in march 2024")
+	require.False(t, inPeriod(d, "april", "2024"), "date should not match other month/year")
+	require.False(t, inPeriod(d, "march", "2023"), "date should not match other month/year")
+	require.False(t, inPeriod(time.Time{}, "march", "2024"), "zero date must not match")
+	require.True(t, inPeriod(d, "", "2024"), "unexpected year match")
+	require.False(t, inPeriod(d, "", "2025"), "unexpected year match")
 }
 
 func TestParseEventPageFromDoc(t *testing.T) {
@@ -345,19 +345,11 @@ func newTestDoc(html string) (*goquery.Document, error) {
 	return goquery.NewDocumentFromReader(strings.NewReader(html))
 }
 
-func TestMonthAndYearWindow(t *testing.T) {
-	after, before, err := monthWindow("May", "2024")
-	require.NoError(t, err, "unexpected error for valid month")
-	require.False(t, after.After(before), "after %v should be before %v", after, before)
-
-	_, _, err = monthWindow("InvalidMonth", "2024")
-	require.Error(t, err, "expected error for invalid month")
-	_, _, err = monthWindow("May", "-1")
-	require.Error(t, err, "expected error for invalid year")
-
-	yAfter, yBefore, err := yearWindow("2024")
-	require.NoError(t, err, "unexpected error for valid year")
-	require.False(t, yAfter.After(yBefore), "year after %v should be before %v", yAfter, yBefore)
-	_, _, err = yearWindow("invalid")
-	require.Error(t, err, "expected error for invalid year")
+func TestPublishedAfterRejectsBadInput(t *testing.T) {
+	_, err := monthStart("InvalidMonth", "2024")
+	require.Error(t, err)
+	_, err = monthStart("May", "-1")
+	require.Error(t, err)
+	_, err = yearStart("invalid")
+	require.Error(t, err)
 }

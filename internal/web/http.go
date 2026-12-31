@@ -1,11 +1,11 @@
 package web
 
 import (
+	"bytes"
 	"compress/gzip"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"fmt"
 	"io"
 	"io/fs"
 	"mime"
@@ -13,6 +13,7 @@ import (
 	"path"
 	"strings"
 	"sync"
+	"time"
 )
 
 const cspHeader = "default-src 'self'; script-src 'self'; style-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
@@ -41,11 +42,8 @@ func acceptsGzip(r *http.Request) bool {
 		if !strings.EqualFold(strings.TrimSpace(name), "gzip") {
 			continue
 		}
-		if strings.Contains(strings.ReplaceAll(params, " ", ""), "q=0") &&
-			!strings.Contains(strings.ReplaceAll(params, " ", ""), "q=0.") {
-			return false
-		}
-		return true
+		q := strings.ReplaceAll(params, " ", "")
+		return !strings.Contains(q, "q=0") || strings.Contains(q, "q=0.")
 	}
 	return false
 }
@@ -127,78 +125,40 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
-type cachedAsset struct {
-	data        []byte
-	etag        string
-	contentType string
+type staticAsset struct {
+	data []byte
+	etag string
 }
 
-type staticAssets struct {
-	files map[string]cachedAsset
-}
+type staticAssets map[string]staticAsset
 
-func newStaticAssets(fsys fs.FS, dir string) (*staticAssets, error) {
-	sub, err := fs.Sub(fsys, dir)
-	if err != nil {
-		return nil, err
-	}
-	files := make(map[string]cachedAsset)
-	err = fs.WalkDir(sub, ".", func(p string, d fs.DirEntry, walkErr error) error {
+func loadAssets() staticAssets {
+	files := staticAssets{}
+	err := fs.WalkDir(staticFS, "static", func(p string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil || d.IsDir() {
 			return walkErr
 		}
-		data, err := fs.ReadFile(sub, p)
-		if err != nil {
-			return err
-		}
+		data, err := fs.ReadFile(staticFS, p)
 		sum := sha256.Sum256(data)
-		ct := mime.TypeByExtension(path.Ext(p))
-		if ct == "" {
-			ct = http.DetectContentType(data)
-		}
-		files[p] = cachedAsset{
-			data:        data,
-			etag:        fmt.Sprintf(`"%s"`, hex.EncodeToString(sum[:16])),
-			contentType: ct,
-		}
-		return nil
+		files[strings.TrimPrefix(p, "static/")] = staticAsset{data: data, etag: `"` + hex.EncodeToString(sum[:16]) + `"`}
+		return err
 	})
 	if err != nil {
-		return nil, err
+		panic(err)
 	}
-	return &staticAssets{files: files}, nil
+	return files
 }
 
-func (a *staticAssets) serve(w http.ResponseWriter, r *http.Request, name string) {
-	if a == nil {
-		http.Error(w, "assets unavailable", http.StatusInternalServerError)
-		return
-	}
+func (a staticAssets) serve(w http.ResponseWriter, r *http.Request, name string) {
 	clean := strings.TrimPrefix(path.Clean("/"+name), "/")
-	asset, ok := a.files[clean]
+	asset, ok := a[clean]
 	if !ok {
 		http.NotFound(w, r)
 		return
 	}
 	w.Header().Set("ETag", asset.etag)
 	w.Header().Set("Cache-Control", "no-cache")
-	if etagMatches(r.Header.Get("If-None-Match"), asset.etag) {
-		w.WriteHeader(http.StatusNotModified)
-		return
-	}
-	w.Header().Set("Content-Type", asset.contentType)
-	_, _ = w.Write(asset.data)
-}
-
-func etagMatches(header, etag string) bool {
-	if header == "" {
-		return false
-	}
-	for tag := range strings.SplitSeq(header, ",") {
-		t := strings.TrimSpace(tag)
-		if t == "*" || t == etag || strings.TrimPrefix(t, "W/") == etag {
-			return true
-		}
-	}
-	return false
+	// A part of a gzipped response cannot be decoded, so ranges are not served.
+	r.Header.Del("Range")
+	http.ServeContent(w, r, clean, time.Time{}, bytes.NewReader(asset.data))
 }

@@ -16,6 +16,9 @@ var vttTagReplacer = strings.NewReplacer("<c>", "", "</c>", "")
 // inlineWordTimestampRe matches inline word-timing tags such as <00:00:00.546> found in YouTube auto-generated subtitle payloads.
 var inlineWordTimestampRe = regexp.MustCompile(`<\d{2}:\d{2}:\d{2}\.\d{3}>`)
 
+// vttEscaper keeps "<" and "-->" in caption text from being read as tags or timings.
+var vttEscaper = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;")
+
 func json3ToVTT(data []byte) ([]byte, error) {
 	var payload struct {
 		Events []struct {
@@ -29,10 +32,6 @@ func json3ToVTT(data []byte) ([]byte, error) {
 	if err := json.Unmarshal(data, &payload); err != nil {
 		return nil, fmt.Errorf("parse json3 captions: %w", err)
 	}
-	if len(payload.Events) == 0 {
-		return nil, fmt.Errorf("json3 captions contain no events")
-	}
-
 	var cues []vttCue
 	for _, ev := range payload.Events {
 		var text strings.Builder
@@ -43,7 +42,10 @@ func json3ToVTT(data []byte) ([]byte, error) {
 		if strings.TrimSpace(line) == "" {
 			continue
 		}
-		cues = append(cues, vttCue{start: ev.TStartMs, end: ev.TStartMs + ev.DDurationMs, lines: []string{line}})
+		cues = append(cues, vttCue{start: ev.TStartMs, end: ev.TStartMs + ev.DDurationMs, lines: []string{vttEscaper.Replace(line)}})
+	}
+	if len(cues) == 0 {
+		return nil, fmt.Errorf("json3 captions contain no text")
 	}
 	return writeVTT(cues, "en"), nil
 }
@@ -71,8 +73,9 @@ func splitDialogueLines(s string) string {
 }
 
 type vttCue struct {
-	start, end float64
-	lines      []string
+	start, end     float64
+	lines          []string
+	noStart, noEnd bool
 }
 
 // parseVTT reads WebVTT cues, tolerating YouTube quirks: CRLF, cue settings after the timing,
@@ -80,12 +83,9 @@ type vttCue struct {
 func parseVTT(data []byte) []vttCue {
 	var cues []vttCue
 	var cur *vttCue
-	var noStart, noEnd []bool
-	var curNoStart, curNoEnd bool
 	flush := func() {
 		if cur != nil && len(cur.lines) > 0 {
 			cues = append(cues, *cur)
-			noStart, noEnd = append(noStart, curNoStart), append(noEnd, curNoEnd)
 		}
 		cur = nil
 	}
@@ -94,7 +94,7 @@ func parseVTT(data []byte) []vttCue {
 			flush()
 			start, err1 := parseCueTime(l)
 			end, err2 := parseCueTime(r)
-			cur, curNoStart, curNoEnd = &vttCue{start: start, end: end}, err1 != nil, err2 != nil
+			cur = &vttCue{start: start, end: end, noStart: err1 != nil, noEnd: err2 != nil}
 			continue
 		}
 		if cur == nil {
@@ -112,20 +112,21 @@ func parseVTT(data []byte) []vttCue {
 	}
 	flush()
 	for i := range cues {
-		if noStart[i] {
-			cues[i].start = 0
+		c := &cues[i]
+		if c.noStart {
+			c.start = 0
 			if i > 0 {
-				cues[i].start = cues[i-1].end
+				c.start = cues[i-1].end
 			}
 		}
-		if noEnd[i] {
-			cues[i].end = cues[i].start + defaultCueMs
-			if i+1 < len(cues) && !noStart[i+1] && cues[i+1].start > cues[i].start {
-				cues[i].end = cues[i+1].start
+		if c.noEnd {
+			c.end = c.start + defaultCueMs
+			if i+1 < len(cues) && !cues[i+1].noStart && cues[i+1].start > c.start {
+				c.end = cues[i+1].start
 			}
 		}
-		if (noStart[i] || noEnd[i]) && cues[i].end <= cues[i].start {
-			cues[i].end = cues[i].start + defaultCueMs
+		if (c.noStart || c.noEnd) && c.end <= c.start {
+			c.end = c.start + defaultCueMs
 		}
 	}
 	return cues
@@ -146,7 +147,13 @@ func writeVTT(cues []vttCue, lang string) []byte {
 	b.WriteString("WEBVTT\nKind: captions\nLanguage: " + lang + "\n\n")
 	for _, c := range cues {
 		b.WriteString(FormatTimecode(c.start) + " --> " + FormatTimecode(c.end) + "\n")
-		b.WriteString(strings.Join(c.lines, "\n") + "\n\n")
+		// A blank line ends a cue, so one inside the text would cut off the rest.
+		for _, line := range strings.Split(strings.Join(c.lines, "\n"), "\n") {
+			if strings.TrimSpace(line) != "" {
+				b.WriteString(line + "\n")
+			}
+		}
+		b.WriteString("\n")
 	}
 	return []byte(b.String())
 }
@@ -159,10 +166,7 @@ func TrimVTTFile(inPath string, startMs, endMs float64, outPath string) (int, er
 	}
 	var kept []vttCue
 	for _, c := range parseVTT(data) {
-		if c.start >= endMs {
-			break
-		}
-		if c.end <= startMs {
+		if c.start >= endMs || c.end <= startMs {
 			continue
 		}
 		c.start, c.end = max(c.start-startMs, 0), c.end-startMs

@@ -15,11 +15,16 @@ func isDuplicateOf(row, other *model.Release) bool {
 	if !row.Date.Equal(other.Date) {
 		return false
 	}
-	if sameText(row.AlbumName, other.AlbumName) || sameText(row.Title, other.Title) {
+	if sameText(row.AlbumName, other.AlbumName) || sameTitle(row, other) {
 		return true
 	}
 	return row.AlbumName == "" &&
 		(samePost(row, other) || sameText(row.Title, other.AlbumName) || sameText(row.TitleTrack, other.TitleTrack))
+}
+
+func sameTitle(a, b *model.Release) bool {
+	return sameText(a.Title, b.Title) &&
+		(a.AlbumName == "" || b.AlbumName == "" || sameText(a.Title, a.AlbumName) || sameText(a.Title, b.AlbumName))
 }
 
 func isPlaceholderFor(release, full *model.Release) bool {
@@ -72,12 +77,7 @@ func isTBA(s string) bool {
 	return low == "tba" || strings.HasPrefix(low, "to be announced")
 }
 
-func dropPlaceholders(r *model.Release) {
-	for _, f := range mergedFields(r) {
-		if *f == "N/A" {
-			*f = ""
-		}
-	}
+func dropTBATrack(r *model.Release) {
 	if isTBA(r.TitleTrack) {
 		r.TitleTrack = ""
 	}
@@ -92,7 +92,7 @@ func releaseLines(rows []model.Release) []ReleaseLine {
 	var kept []*model.Release
 	for i := range rows {
 		r := &rows[i]
-		dropPlaceholders(r)
+		dropTBATrack(r)
 		k := key{artistID: r.ArtistID, date: r.Date.Format("2006-01-02"), name: strings.ToLower(cleanReleaseString(r.AlbumName))}
 		if k.name == "" {
 			k.name = strings.ToLower(cleanReleaseString(r.Title))
@@ -133,7 +133,7 @@ func canonicalName(name string) string {
 func normalizeName(s string) string {
 	var b strings.Builder
 	for _, r := range strings.ToLower(s) {
-		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r >= 0x0400 {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
 			b.WriteRune(r)
 		}
 	}

@@ -15,3 +15,10 @@ func TestDefaultPromptMatchesLatestMigration(t *testing.T) {
 	require.NoError(t, err)
 	require.Contains(t, string(sql), strings.ReplaceAll(defaultTranslationPrompt, "'", "''"))
 }
+
+func TestDefaultPromptsKeepNamesInLatin(t *testing.T) {
+	for _, prompt := range []string{defaultTranslationPrompt, defaultPostTranslationPrompt} {
+		require.Contains(t, prompt, "in Latin")
+		require.Contains(t, prompt, "Never transliterate them into Cyrillic")
+	}
+}

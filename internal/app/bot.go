@@ -40,13 +40,6 @@ type Bot struct {
 const shutdownTimeout = 15 * time.Second
 
 func NewBot(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*Bot, error) {
-	if cfg == nil {
-		return nil, fmt.Errorf("config cannot be nil")
-	}
-	if logger == nil {
-		return nil, fmt.Errorf("logger cannot be nil")
-	}
-
 	if err := os.MkdirAll(cfg.AppDataDir, 0755); err != nil {
 		return nil, fmt.Errorf("failed to create app data directory: %w", err)
 	}

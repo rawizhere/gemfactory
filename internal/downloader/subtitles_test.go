@@ -158,11 +158,11 @@ func TestVideoIDFromURL(t *testing.T) {
 		"https://mobile.twitter.com/user/statuses/2112165463400808469":         "tw_2112165463400808469",
 	}
 	for raw, want := range cases {
-		got, err := videoIDFromURL(raw)
-		require.NoError(t, err, "videoIDFromURL(%q)", raw)
-		require.Equal(t, want, got, "videoIDFromURL(%q)", raw)
+		src, err := ParseMediaURL(raw)
+		require.NoError(t, err, "ParseMediaURL(%q)", raw)
+		require.Equal(t, want, src.ID, "ParseMediaURL(%q)", raw)
 	}
-	_, err := videoIDFromURL("https://example.com/video")
+	_, err := ParseMediaURL("https://example.com/video")
 	require.Error(t, err, "expected error for unsupported URL")
 
 	require.True(t, IsTikTokURL("https://www.tiktok.com/@user/video/123"))

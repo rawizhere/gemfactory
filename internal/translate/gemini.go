@@ -189,18 +189,28 @@ func Translate(ctx context.Context, cfg Config, texts []string, targetLang, sour
 		MaxItems: &count,
 	}
 
-	out, err := generate(ctx, client, cfg.Model, gc, buildTranslateUserMsg(texts, targetLang, sourceLang, videoTitle))
-	if err != nil {
-		return nil, fmt.Errorf("gemini (%s): %w", cfg.Model, err)
+	user := buildTranslateUserMsg(texts, targetLang, sourceLang, videoTitle)
+	res, err := translateOnce(ctx, client, cfg.Model, gc, user, len(texts), targetLang)
+	// The model sometimes returns the source text as is; a second request usually translates it.
+	if _, untranslated := errors.AsType[*RejectedError](err); untranslated {
+		res, err = translateOnce(ctx, client, cfg.Model, gc, user, len(texts), targetLang)
 	}
-	res, err := parseJSONLines(out, len(texts))
 	if err != nil {
-		return nil, fmt.Errorf("gemini (%s): %w", cfg.Model, err)
-	}
-	if err := checkTarget(texts, res, targetLang); err != nil {
 		return nil, fmt.Errorf("gemini (%s): %w", cfg.Model, err)
 	}
 	return preserveSpeakerTags(texts, res), nil
+}
+
+func translateOnce(ctx context.Context, client *genai.Client, model string, gc *genai.GenerateContentConfig, user string, count int, targetLang string) ([]string, error) {
+	out, err := generate(ctx, client, model, gc, user)
+	if err != nil {
+		return nil, err
+	}
+	res, err := parseJSONLines(out, count)
+	if err != nil {
+		return nil, err
+	}
+	return res, checkTarget(res, targetLang)
 }
 
 // Complete runs a free-form completion (Grok replies) with the configured model.
@@ -231,7 +241,7 @@ func Post(ctx context.Context, cfg Config, text, targetLang string) (string, err
 	if !inTargetScript(out, targetLang) {
 		return "", fmt.Errorf("gemini (%s): translation is not in %s: %q", cfg.Model, targetLang, format.Truncate(out, 200, "…"))
 	}
-	return out, nil
+	return restoreTokens(text, out), nil
 }
 
 // inTargetScript wants 1 in 4 letters in the target alphabet: Russian text may be full of Latin names.
@@ -270,7 +280,7 @@ func parseJSONLines(raw string, expectedCount int) ([]string, error) {
 		return nil, fmt.Errorf("translated line count mismatch: expected %d, got %d", expectedCount, len(lines))
 	}
 	for i, l := range lines {
-		l = SanitizeTypography(strings.TrimSpace(l))
+		l = strings.TrimSpace(SanitizeTypography(l))
 		if l == "" {
 			return nil, fmt.Errorf("translated line %d is empty", i+1)
 		}

@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"net"
 	"net/http"
-	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -240,9 +239,5 @@ func isTimeout(err error) bool {
 		return true
 	}
 	var netErr net.Error
-	if errors.As(err, &netErr) && netErr.Timeout() {
-		return true
-	}
-	var urlErr *url.Error
-	return errors.As(err, &urlErr) && urlErr.Timeout()
+	return errors.As(err, &netErr) && netErr.Timeout()
 }

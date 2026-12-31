@@ -27,10 +27,6 @@ func (m *mockReleaseRepo) GetByDateRange(ctx context.Context, start, end time.Ti
 	return m.byDateRange, m.errByDateRage
 }
 
-func (m *mockReleaseRepo) GetByArtistID(ctx context.Context, artistID int) ([]model.Release, error) {
-	return m.byArtist, nil
-}
-
 func (m *mockReleaseRepo) Create(ctx context.Context, release *model.Release) error {
 	if m.errCreate != nil {
 		return m.errCreate(release)

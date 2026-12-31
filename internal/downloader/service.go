@@ -119,9 +119,6 @@ func (s *Service) Submit(ctx context.Context, req ClipRequest, w Watcher) error 
 	}
 	req.URL = src.CanonicalURL
 	videoID := src.ID
-	if req.Quality == "" && !req.HQ && !req.Shorts {
-		req.Quality = "1080p"
-	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -271,17 +268,9 @@ func (s *Service) produceClip(ctx context.Context, j *job) (Result, error) {
 	}
 
 	baseTitle, altTitle := displayTitleParts(meta)
-	writeCacheMarker(c.path, cacheMarker{
-		Title:       baseTitle,
-		AltTitle:    altTitle,
-		Tags:        HashtagsNotInTitle(meta),
-		Translation: translation,
-	})
-	var caption string
-	if j.req.Shorts && j.req.Full() && !j.req.NoDesc {
-		caption = FormatCaption(DisplayTitle(meta), CaptionHashtags(meta))
-	}
-	return clipResult(c.path, caption), nil
+	tags := HashtagsNotInTitle(meta)
+	writeCacheMarker(c.path, cacheMarker{Title: baseTitle, AltTitle: altTitle, Tags: tags, Translation: translation})
+	return clipResult(j.req, c.path, DisplayTitle(meta), tags), nil
 }
 
 type clipJob struct {
@@ -333,7 +322,7 @@ func (s *Service) makeWhole(ctx context.Context, c *clipJob) error {
 		return err
 	}
 	s.setStage(c.job, StageReencode, "")
-	finalPath, err := s.ReencodeWithSubs(ctx, c.raw, "", false, 0, nil)
+	finalPath, err := s.ReencodeWithSubs(ctx, c.raw, "", false, 0, nil, nil)
 	if err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -368,14 +357,18 @@ func (s *Service) makeSegment(ctx context.Context, c *clipJob) (translation stri
 		return "", err
 	}
 	s.setStage(c.job, StageReencode, "")
-	final, err := s.reencode(ctx, c.raw, trimmedVTT, c.req.GIF, c.endMs-c.startMs, s.progressOf(c), c.probe)
+	final, err := s.ReencodeWithSubs(ctx, c.raw, trimmedVTT, c.req.GIF, c.endMs-c.startMs, s.progressOf(c), c.probe)
 	if err != nil {
 		return "", fmt.Errorf("re-encode failed: %w", err)
 	}
 	return translation, os.Rename(final, c.path)
 }
 
-func clipResult(path, caption string) Result {
+func clipResult(req ClipRequest, path, title string, tags []string) Result {
+	var caption string
+	if req.Shorts && req.Full() && !req.NoDesc {
+		caption = FormatCaption(title, tags[:min(len(tags), 5)])
+	}
 	return Result{Media: []PostMedia{{Path: path, Video: filepath.Ext(path) != ".mp3"}}, Caption: caption}
 }
 
@@ -414,11 +407,7 @@ func (s *Service) cachedResult(ctx context.Context, j *job, clipPath string, mar
 	s.update(j, func(st *JobState) {
 		st.Title, st.Hashtags, st.Translator = title, marker.Tags, marker.Translation
 	})
-	caption := ""
-	if j.req.Shorts && j.req.Full() && !j.req.NoDesc {
-		caption = FormatCaption(title, marker.Tags[:min(len(marker.Tags), 5)])
-	}
-	return clipResult(clipPath, caption), nil
+	return clipResult(j.req, clipPath, title, marker.Tags), nil
 }
 
 func (s *Service) workbenchDir(videoID string) string {
@@ -427,26 +416,22 @@ func (s *Service) workbenchDir(videoID string) string {
 	return dir
 }
 
-func (s *Service) GetStorageUsage() (totalBytes int64, fileCount int, err error) {
-	s.mu.Lock()
-	dir := s.dataDir
-	s.mu.Unlock()
-
-	if _, err := os.Stat(dir); os.IsNotExist(err) {
-		return 0, 0, nil
-	}
-
-	err = filepath.Walk(dir, func(path string, info os.FileInfo, err error) error {
-		if err != nil {
-			return nil
-		}
-		if !info.IsDir() {
-			totalBytes += info.Size()
-			fileCount++
+func diskUsage(path string) (bytes int64, files int, err error) {
+	_ = filepath.Walk(path, func(_ string, info os.FileInfo, walkErr error) error {
+		if walkErr != nil {
+			err = errors.Join(err, walkErr)
+		} else if !info.IsDir() {
+			bytes += info.Size()
+			files++
 		}
 		return nil
 	})
-	return totalBytes, fileCount, err
+	return bytes, files, err
+}
+
+func (s *Service) GetStorageUsage() (totalBytes int64, fileCount int) {
+	totalBytes, fileCount, _ = diskUsage(s.dataDir)
+	return totalBytes, fileCount
 }
 
 func (s *Service) CleanStorage() (freedBytes int64, removedFiles int, err error) {
@@ -470,18 +455,7 @@ func (s *Service) CleanStorage() (freedBytes int64, removedFiles int, err error)
 			continue
 		}
 		targetPath := filepath.Join(dir, name)
-		var targetBytes int64
-		var targetFiles int
-		walkErr := filepath.Walk(targetPath, func(path string, info os.FileInfo, err error) error {
-			if err != nil {
-				return err
-			}
-			if !info.IsDir() {
-				targetBytes += info.Size()
-				targetFiles++
-			}
-			return nil
-		})
+		targetBytes, targetFiles, walkErr := diskUsage(targetPath)
 		if walkErr != nil {
 			err = errors.Join(err, walkErr)
 			continue

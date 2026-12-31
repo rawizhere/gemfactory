@@ -83,9 +83,12 @@ var ffmpegOutTimeRe = regexp.MustCompile(`^out_time_(?:us|ms)=(\d+)`)
 var ffmpegSpeedRe = regexp.MustCompile(`^speed=\s*([^\s]+)`)
 
 func runFFmpeg(ctx context.Context, args []string, expectedMs float64, onProgress func(ProgressUpdate)) error {
-	bin := ffmpegBinary()
+	bin := os.Getenv("FFMPEG_BINARY")
 	if bin == "" {
-		return fmt.Errorf("ffmpeg not found in PATH")
+		var err error
+		if bin, err = exec.LookPath("ffmpeg"); err != nil {
+			return fmt.Errorf("ffmpeg not found in PATH")
+		}
 	}
 	track := onProgress != nil && expectedMs > 0
 	if track {
@@ -124,11 +127,8 @@ func runFFmpeg(ctx context.Context, args []string, expectedMs float64, onProgres
 	return nil
 }
 
-func (s *Service) ReencodeWithSubs(ctx context.Context, clipPath, trimmedVTT string, gif bool, expectedDurationMS float64, onProgress func(ProgressUpdate)) (string, error) {
-	return s.reencode(ctx, clipPath, trimmedVTT, gif, expectedDurationMS, onProgress, nil)
-}
-
-func (s *Service) reencode(ctx context.Context, clipPath, trimmedVTT string, gif bool, expectedDurationMS float64, onProgress func(ProgressUpdate), info *media.Info) (string, error) {
+// ReencodeWithSubs makes a Telegram-ready mp4 within the size budget; info is an earlier probe of clipPath or nil.
+func (s *Service) ReencodeWithSubs(ctx context.Context, clipPath, trimmedVTT string, gif bool, expectedDurationMS float64, onProgress func(ProgressUpdate), info *media.Info) (string, error) {
 	opts := s.GetEncodeOptions(ctx, trimmedVTT != "")
 	maxSizeBytes := int64(opts.MaxFileMB) << 20
 	tmpPath := strings.TrimSuffix(clipPath, filepath.Ext(clipPath)) + "_reencoded.mp4"
@@ -236,16 +236,6 @@ func (s *Service) ExtractAudioMP3(ctx context.Context, inputPath, outMP3Path str
 		return fmt.Errorf("mp3 extract: %w", err)
 	}
 	return os.Rename(tmpMP3, outMP3Path)
-}
-
-func ffmpegBinary() string {
-	if bin := os.Getenv("FFMPEG_BINARY"); bin != "" {
-		return bin
-	}
-	if path, err := exec.LookPath("ffmpeg"); err == nil {
-		return path
-	}
-	return ""
 }
 
 // escapeFilterPath normalizes a subtitle path for ffmpeg filter syntax: backslashes become slashes and Windows drive colons are escaped.

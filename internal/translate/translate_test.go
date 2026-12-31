@@ -49,30 +49,6 @@ func TestSanitizeKeepsEmojiSequences(t *testing.T) {
 	require.Equal(t, in, SanitizeTypography(in), "emoji sequences must stay unchanged")
 }
 
-func TestContextOnlyCaption(t *testing.T) {
-	cases := map[string]bool{
-		"[신기]":             true,
-		"[작고 소중한 비눗방울 전달]": true,
-		"Wow!":             true,
-		"-What?!":          true,
-		"...":              true,
-		"":                 true,
-		"우와!":              false,
-		"Обычная реплика":  false,
-		"Give me, give me": false,
-		"[설명] обычный текст в скобках": false,
-	}
-	for in, want := range cases {
-		require.Equal(t, want, contextOnlyCaption(in), "contextOnlyCaption(%q)", in)
-	}
-}
-
-func TestLinePassesTargetContextCues(t *testing.T) {
-	require.True(t, linePassesTarget("[작고 소중한 비눗방울 전달]", "[작고 소중한 비눗방울 전달]", "ru"), "bracketed caption kept as-is must pass")
-	require.True(t, linePassesTarget("우와!", "Wow!", "ru"), "interjection may stay Latin")
-	require.False(t, linePassesTarget("안녕하세요", "안녕하세요", "ru"), "regular untranslated line must fail")
-}
-
 func TestParseJSONLines(t *testing.T) {
 	res, err := parseJSONLines(`["Привет", "Пока ♪"]`, 2)
 	require.NoError(t, err)
@@ -90,16 +66,6 @@ func TestParseJSONLines(t *testing.T) {
 	require.Error(t, err)
 }
 
-func TestLinePassesTargetDroppedAndNames(t *testing.T) {
-	require.False(t, linePassesTarget("Hello there", "", "ru"), "dropped line must fail")
-	require.True(t, linePassesTarget("트와이스!", "TWICE!", "ru"), "group name kept in Latin")
-	require.True(t, linePassesTarget("MBTI?", "MBTI?", "ru"), "acronym kept in Latin")
-	require.True(t, linePassesTarget("aespa", "aespa", "ru"), "single lowercase name unchanged")
-	require.True(t, linePassesTarget("Hi, Wonyoung!", "Wonyoung, привет!", "ru"), "Latin name inside a translated line")
-	require.False(t, linePassesTarget("Thank you so much", "Thank you so much", "ru"), "untranslated sentence must fail")
-	require.False(t, linePassesTarget("Thank you so much, Kanie", "Thank you so much, Кани", "ru"), "one Cyrillic word does not make a translation")
-}
-
 func TestTextLooksTarget(t *testing.T) {
 	require.True(t, TextLooksTarget([]string{"Привет", "Как дела?"}, "ru"))
 	require.False(t, TextLooksTarget([]string{"Hello", "How are you?"}, "ru"))
@@ -107,8 +73,23 @@ func TestTextLooksTarget(t *testing.T) {
 }
 
 func TestCheckTarget(t *testing.T) {
-	require.NoError(t, checkTarget([]string{"Hello there", "Bye now"}, []string{"Привет", "Пока"}, "ru"))
-	src := []string{"Thank you so much", "See you tomorrow"}
-	require.ErrorContains(t, checkTarget(src, src, "ru"), "2 of 2 lines rejected")
-	require.Error(t, checkTarget(nil, nil, "ru"), "empty output must fail")
+	for _, tt := range []struct {
+		lang  string
+		lines []string
+		ok    bool
+	}{
+		{"ru", []string{"Привет", "one two", "three four", "five six"}, true},
+		{"ru", []string{"Привет", "one two", "three four", "five six", "seven eight"}, false},
+		{"ru", []string{"Thank you so much", "See you tomorrow"}, false},
+		{"ru", []string{"안녕하세요"}, false},
+		{"ru-RU", []string{"Wonyoung, привет!"}, true},
+		{"ru", []string{"♪", "..."}, true},
+		{"ru", []string{"♪", "Hello", "World", "Bye"}, false},
+		{"ru", []string{"♪", "♪", "♪", "Привет", "World"}, true},
+		{"ru", nil, false},
+		{"ko", []string{"안녕하세요"}, true},
+		{"en", []string{"안녕하세요"}, false},
+	} {
+		require.Equal(t, tt.ok, checkTarget(tt.lines, tt.lang) == nil, "%s %q", tt.lang, tt.lines)
+	}
 }
