@@ -12,6 +12,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	"gemfactory/internal/settings"
 )
 
 func getSettingsEntries(t *testing.T, s *Server) (string, map[string]struct{ Value, Default string }) {
@@ -150,5 +152,17 @@ func TestPanelMarkup(t *testing.T) {
 		js, err := fs.ReadFile(staticFS, name)
 		require.NoError(t, err)
 		require.NotRegexp(t, `(^|[^.\w])(alert|confirm|prompt)\(|innerHTML|'style'|\bstyle:`, string(js), name)
+	}
+}
+
+func TestEveryEditableSettingHasAControl(t *testing.T) {
+	var js strings.Builder
+	for _, name := range []string{"static/js/settings.js", "static/js/translation.js"} {
+		data, err := fs.ReadFile(staticFS, name)
+		require.NoError(t, err)
+		js.Write(data)
+	}
+	for _, k := range settings.Editable {
+		require.Contains(t, js.String(), "'"+k.Name+"'", "no panel control for "+k.Name)
 	}
 }
