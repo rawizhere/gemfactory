@@ -34,8 +34,8 @@ func fullPage(t *testing.T) string {
 	for i := range posts {
 		posts[i] = AlbumPost{
 			Link:    fmt.Sprintf("https://kpopofficial.com/album/%d", i),
-			Title:   albumTitle{Rendered: "Artist – Album"},
-			Content: albumContent{Rendered: "<p>May 24, 2026</p>"},
+			Title:   rendered{Rendered: "Artist – Album"},
+			Content: rendered{Rendered: "<p>May 24, 2026</p>"},
 		}
 	}
 	raw, err := json.Marshal(posts)

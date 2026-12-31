@@ -15,18 +15,14 @@ import (
 	"gemfactory/internal/model"
 )
 
-type albumTitle struct {
-	Rendered string `json:"rendered"`
-}
-
-type albumContent struct {
+type rendered struct {
 	Rendered string `json:"rendered"`
 }
 
 type AlbumPost struct {
-	Link    string       `json:"link"`
-	Title   albumTitle   `json:"title"`
-	Content albumContent `json:"content"`
+	Link    string   `json:"link"`
+	Title   rendered `json:"title"`
+	Content rendered `json:"content"`
 }
 
 const (

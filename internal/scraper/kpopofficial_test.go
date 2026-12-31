@@ -46,14 +46,14 @@ func TestCleanArtistName(t *testing.T) {
 	require.Equal(t, "'hi'", cleanArtistName("‘hi’ 🔥★"))
 }
 
-func TestReleaseInMonthAndYear(t *testing.T) {
+func TestInPeriod(t *testing.T) {
 	d := time.Date(2024, time.March, 5, 0, 0, 0, 0, time.UTC)
-	require.True(t, releaseInMonth(d, "march", "2024"), "expected date in march 2024")
-	require.False(t, releaseInMonth(d, "april", "2024"), "date should not match other month/year")
-	require.False(t, releaseInMonth(d, "march", "2023"), "date should not match other month/year")
-	require.False(t, releaseInMonth(time.Time{}, "march", "2024"), "zero date must not match")
-	require.True(t, releaseInYear(d, "2024"), "unexpected releaseInYear results")
-	require.False(t, releaseInYear(d, "2025"), "unexpected releaseInYear results")
+	require.True(t, inPeriod(d, "march", "2024"), "expected date in march 2024")
+	require.False(t, inPeriod(d, "april", "2024"), "date should not match other month/year")
+	require.False(t, inPeriod(d, "march", "2023"), "date should not match other month/year")
+	require.False(t, inPeriod(time.Time{}, "march", "2024"), "zero date must not match")
+	require.True(t, inPeriod(d, "", "2024"), "unexpected year match")
+	require.False(t, inPeriod(d, "", "2025"), "unexpected year match")
 }
 
 func TestParseEventPageFromDoc(t *testing.T) {

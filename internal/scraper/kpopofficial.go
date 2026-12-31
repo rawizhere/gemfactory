@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"iter"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -56,7 +57,7 @@ func (f *Fetcher) parseSince(ctx context.Context, after time.Time, month, year s
 				return
 			}
 			for _, r := range parsePost(post) {
-				if month != "" && !releaseInMonth(r.Date, month, year) || month == "" && !releaseInYear(r.Date, year) {
+				if !inPeriod(r.Date, month, year) {
 					continue
 				}
 				if !yield(*r, nil) {
@@ -91,11 +92,8 @@ type eventRaw struct {
 
 func parseEventPageFromDoc(doc *goquery.Document, url string) []*Release {
 	pageTitle := strings.TrimSpace(doc.Find("h1.entry-title, .post-title, h1").First().Text())
-	defaultArtist, defaultAlbum := splitTitle(pageTitle)
-
-	var metaArtist, metaAlbum, metaTrack string
-	metaArtist = defaultArtist
-	metaAlbum = defaultAlbum
+	metaArtist, metaAlbum := splitTitle(pageTitle)
+	var metaTrack string
 
 	var events []eventRaw
 
@@ -109,10 +107,7 @@ func parseEventPageFromDoc(doc *goquery.Document, url string) []*Release {
 		}
 		lowKey := strings.ToLower(key)
 		outer := s.Parent().Parent()
-		val := ""
-		if outer.Length() > 0 {
-			val = strings.Join(strings.Fields(outer.Find("span.gspb_meta_value").First().Text()), " ")
-		}
+		val := strings.Join(strings.Fields(outer.Find("span.gspb_meta_value").First().Text()), " ")
 		switch lowKey {
 		case "artist":
 			if val != "" {
@@ -160,25 +155,9 @@ func parseEventPageFromDoc(doc *goquery.Document, url string) []*Release {
 			return
 		}
 
-		keyCell := cells.Eq(0).Clone()
-		keyCell.Find("a").Each(func(idx int, a *goquery.Selection) {
-			atxt := strings.ToLower(a.Text())
-			if strings.Contains(atxt, "view") || strings.Contains(atxt, "details") {
-				a.Remove()
-			}
-		})
-		key := cleanCellText(keyCell.Text())
+		key := textWithoutLinks(cells.Eq(0), "view", "details")
 		lowKey := strings.ToLower(key)
-
-		valCell := cells.Eq(1).Clone()
-		valCell.Find("a").Each(func(idx int, a *goquery.Selection) {
-			atxt := strings.ToLower(a.Text())
-			if strings.Contains(atxt, "view") || strings.Contains(atxt, "details") ||
-				strings.Contains(atxt, "amazon") || strings.Contains(atxt, "shop") {
-				a.Remove()
-			}
-		})
-		val := cleanCellText(valCell.Text())
+		val := textWithoutLinks(cells.Eq(1), "view", "details", "amazon", "shop")
 
 		switch lowKey {
 		case "artist":
@@ -240,40 +219,24 @@ func parseEventPageFromDoc(doc *goquery.Document, url string) []*Release {
 		}
 	}
 
-	var sp string
-	isSpotifyRelease := func(u string) bool {
-		return strings.Contains(u, "/album/") || strings.Contains(u, "/track/") || strings.Contains(u, "/playlist/")
-	}
-	doc.Find("a[href*='open.spotify.com']").EachWithBreak(func(_ int, s *goquery.Selection) bool {
-		if href, _ := s.Attr("href"); isSpotifyRelease(href) {
-			sp = href
-			return false
-		}
-		return true
-	})
-	if sp == "" {
-		doc.Find("iframe[src*='open.spotify.com']").EachWithBreak(func(_ int, s *goquery.Selection) bool {
-			if src, _ := s.Attr("src"); isSpotifyRelease(src) {
-				sp = strings.Replace(src, "/embed/", "/", 1)
-				return false
+	spotify := func(selector, attr string) (link string) {
+		doc.Find(selector).EachWithBreak(func(_ int, s *goquery.Selection) bool {
+			if u := s.AttrOr(attr, ""); strings.Contains(u, "/album/") || strings.Contains(u, "/track/") || strings.Contains(u, "/playlist/") {
+				link = u
 			}
-			return true
+			return link == ""
 		})
+		return link
 	}
-	if sp != "" {
-		sp, _, _ = strings.Cut(sp, "?")
+	sp := spotify("a[href*='open.spotify.com']", "href")
+	if sp == "" {
+		sp = strings.Replace(spotify("iframe[src*='open.spotify.com']", "src"), "/embed/", "/", 1)
 	}
+	sp, _, _ = strings.Cut(sp, "?")
 
 	var releases []*Release
-	for _, ev := range events {
-		d, _ := time.Parse("January 2, 2006", ev.Date)
-		title := ev.Name
-		if ev.IsMain || title == "" {
-			title = metaAlbum
-		}
-		if strings.TrimSpace(title) == "" {
-			continue
-		}
+	add := func(title, date string) {
+		d, _ := time.Parse("January 2, 2006", date)
 		releases = append(releases, &Release{
 			Artist:     cleanArtistName(metaArtist),
 			AlbumName:  metaAlbum,
@@ -285,50 +248,38 @@ func parseEventPageFromDoc(doc *goquery.Document, url string) []*Release {
 			SourceURL:  url,
 		})
 	}
+	for _, ev := range events {
+		title := ev.Name
+		if ev.IsMain || title == "" {
+			title = metaAlbum
+		}
+		if strings.TrimSpace(title) != "" {
+			add(title, ev.Date)
+		}
+	}
 	if len(releases) == 0 && strings.TrimSpace(metaAlbum) != "" {
 		if ds := findDateInString(doc.Find(".entry-content").Text()); ds != "" {
-			d, _ := time.Parse("January 2, 2006", ds)
-			releases = append(releases, &Release{
-				Artist:     cleanArtistName(metaArtist),
-				AlbumName:  metaAlbum,
-				Title:      metaAlbum,
-				TitleTrack: metaTrack,
-				Date:       d,
-				MV:         yt,
-				Spotify:    sp,
-				SourceURL:  url,
-			})
+			add(metaAlbum, ds)
 		}
 	}
 
 	return releases
 }
 
-func releaseInMonth(d time.Time, month, year string) bool {
-	if d.IsZero() {
-		return false
-	}
-	m := model.MonthNumber(month)
-	if m == 0 {
-		return true
-	}
-	if int(d.Month()) != m {
-		return false
-	}
-	if y, err := strconv.Atoi(strings.TrimSpace(year)); err == nil && y > 0 {
-		return d.Year() == y
-	}
-	return true
+// inPeriod reports whether d falls in the year, and in the month unless that is empty.
+func inPeriod(d time.Time, month, year string) bool {
+	y, _ := strconv.Atoi(strings.TrimSpace(year))
+	return !d.IsZero() && d.Year() == y && (month == "" || int(d.Month()) == model.MonthNumber(month))
 }
 
-func releaseInYear(d time.Time, year string) bool {
-	if d.IsZero() {
-		return false
-	}
-	if y, err := strconv.Atoi(strings.TrimSpace(year)); err == nil && y > 0 {
-		return d.Year() == y
-	}
-	return true
+// textWithoutLinks returns the cell text without the links whose label holds one of the words.
+func textWithoutLinks(cell *goquery.Selection, words ...string) string {
+	clone := cell.Clone()
+	clone.Find("a").FilterFunction(func(_ int, a *goquery.Selection) bool {
+		label := strings.ToLower(a.Text())
+		return slices.ContainsFunc(words, func(w string) bool { return strings.Contains(label, w) })
+	}).Remove()
+	return cleanCellText(clone.Text())
 }
 
 // cleanCellText drops link leftovers like empty parens and collapses whitespace.
@@ -375,9 +326,6 @@ func findDateInString(t string) string {
 
 // parseGspbDateLines extracts dated sub-events from sibling gspb_text blocks split on <br> or newlines.
 func parseGspbDateLines(outer, keySel *goquery.Selection) []eventRaw {
-	if outer.Length() == 0 {
-		return nil
-	}
 	var out []eventRaw
 	outer.Find("div.gspb_text").Each(func(_ int, el *goquery.Selection) {
 		if el.Get(0) == keySel.Get(0) {
