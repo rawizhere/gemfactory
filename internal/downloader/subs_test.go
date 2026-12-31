@@ -355,3 +355,17 @@ func FuzzSubsJSON3Trim(f *testing.F) {
 		require.Equal(t, want, vttTextLines(out))
 	})
 }
+
+func TestSubsRejectsNonSubtitlePayloads(t *testing.T) {
+	for name, body := range map[string]string{
+		"html with a comment": "<html><!-- consent --></html>",
+		"json3 without text":  `{"events":[{"tStartMs":1,"segs":[{"utf8":"\n"}]}]}`,
+	} {
+		stubHTTP(t, func(*http.Request) (int, string) { return 200, body })
+		t.Setenv("BGUTIL_POT_URL", "")
+		out := filepath.Join(t.TempDir(), "a.vtt")
+		err := (&timedtext{}).download(context.Background(), "https://www.youtube.com/api/timedtext?v=x", "", out)
+		require.ErrorIs(t, err, errSubsNotServed, name)
+		require.NoFileExists(t, out, name)
+	}
+}

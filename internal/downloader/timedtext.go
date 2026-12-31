@@ -132,7 +132,7 @@ func buildTimedtextURL(rawURL, pot, format string) string {
 }
 
 func isVTT(body []byte) bool {
-	return strings.HasPrefix(strings.TrimSpace(string(body)), "WEBVTT") || strings.Contains(string(body), "-->")
+	return bytes.HasPrefix(bytes.TrimLeft(body, "\ufeff \t\r\n"), []byte("WEBVTT"))
 }
 
 func fetchTimedtext(ctx context.Context, rawURL, cookieFile string) ([]byte, error) {

@@ -32,10 +32,6 @@ func json3ToVTT(data []byte) ([]byte, error) {
 	if err := json.Unmarshal(data, &payload); err != nil {
 		return nil, fmt.Errorf("parse json3 captions: %w", err)
 	}
-	if len(payload.Events) == 0 {
-		return nil, fmt.Errorf("json3 captions contain no events")
-	}
-
 	var cues []vttCue
 	for _, ev := range payload.Events {
 		var text strings.Builder
@@ -47,6 +43,9 @@ func json3ToVTT(data []byte) ([]byte, error) {
 			continue
 		}
 		cues = append(cues, vttCue{start: ev.TStartMs, end: ev.TStartMs + ev.DDurationMs, lines: []string{vttEscaper.Replace(line)}})
+	}
+	if len(cues) == 0 {
+		return nil, fmt.Errorf("json3 captions contain no text")
 	}
 	return writeVTT(cues, "en"), nil
 }
