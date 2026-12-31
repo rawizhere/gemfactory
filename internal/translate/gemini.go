@@ -270,7 +270,7 @@ func parseJSONLines(raw string, expectedCount int) ([]string, error) {
 		return nil, fmt.Errorf("translated line count mismatch: expected %d, got %d", expectedCount, len(lines))
 	}
 	for i, l := range lines {
-		l = SanitizeTypography(strings.TrimSpace(l))
+		l = strings.TrimSpace(SanitizeTypography(l))
 		if l == "" {
 			return nil, fmt.Errorf("translated line %d is empty", i+1)
 		}

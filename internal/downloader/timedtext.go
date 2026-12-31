@@ -22,8 +22,8 @@ type timedtext struct {
 	poToken     string
 }
 
-func postJSON(ctx context.Context, url string, timeout time.Duration, body, out any) error {
-	ctx, cancel := context.WithTimeout(ctx, timeout)
+func postJSON(ctx context.Context, url string, body, out any) error {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	payload, err := json.Marshal(body)
 	if err != nil {
@@ -62,8 +62,7 @@ func (t *timedtext) sessionVisitorData(ctx context.Context) string {
 		"clientVersion": "2.20260918.00.00",
 		"hl":            "en",
 	}}}
-	if postJSON(ctx, "https://www.youtube.com/youtubei/v1/player?key=AIzaSyAO_FJ2SlqU8Q4STEHLGCilw_Y9_11qcW8",
-		10*time.Second, body, &out) != nil || out.ResponseContext.VisitorData == "" {
+	if postJSON(ctx, "https://www.youtube.com/youtubei/v1/player?key=AIzaSyAO_FJ2SlqU8Q4STEHLGCilw_Y9_11qcW8", body, &out) != nil || out.ResponseContext.VisitorData == "" {
 		return ""
 	}
 	t.mu.Lock()
@@ -91,7 +90,7 @@ func (t *timedtext) token(ctx context.Context) string {
 	var out struct {
 		PoToken string `json:"poToken"`
 	}
-	if postJSON(ctx, base+"/get_pot", 10*time.Second, map[string]string{"content_binding": vd}, &out) != nil || out.PoToken == "" {
+	if postJSON(ctx, base+"/get_pot", map[string]string{"content_binding": vd}, &out) != nil || out.PoToken == "" {
 		return ""
 	}
 	t.mu.Lock()
@@ -132,7 +131,7 @@ func buildTimedtextURL(rawURL, pot, format string) string {
 }
 
 func isVTT(body []byte) bool {
-	return strings.HasPrefix(strings.TrimSpace(string(body)), "WEBVTT") || strings.Contains(string(body), "-->")
+	return bytes.HasPrefix(bytes.TrimLeft(body, "\ufeff \t\r\n"), []byte("WEBVTT"))
 }
 
 func fetchTimedtext(ctx context.Context, rawURL, cookieFile string) ([]byte, error) {
@@ -144,33 +143,18 @@ func fetchTimedtext(ctx context.Context, rawURL, cookieFile string) ([]byte, err
 	}
 	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
 
-	if cookieFile != "" {
-		if data, err := os.ReadFile(cookieFile); err == nil {
-			if jar, err := cookiejar.New(nil); err == nil {
-				now := time.Now()
-				for _, c := range ParseNetscapeCookies(string(data)) {
-					if !c.Expires.IsZero() && c.Expires.Before(now) {
-						continue
-					}
-					scheme := "https"
-					if !c.Secure {
-						scheme = "http"
-					}
-					domain := strings.TrimPrefix(c.Domain, ".")
-					if domain == "" {
-						continue
-					}
-					path := c.Path
-					if path == "" {
-						path = "/"
-					}
-					cu := &url.URL{Scheme: scheme, Host: domain, Path: path}
-					jar.SetCookies(cu, []*http.Cookie{c})
-				}
-				for _, c := range jar.Cookies(req.URL) {
-					req.AddCookie(c)
-				}
+	if data, err := os.ReadFile(cookieFile); err == nil {
+		jar, _ := cookiejar.New(nil) // it cannot fail without options
+		for _, c := range ParseNetscapeCookies(string(data)) {
+			host := strings.TrimPrefix(c.Domain, ".")
+			// The jar treats any Domain attribute as covering subdomains, so a host-only cookie must have none.
+			if host == c.Domain {
+				c.Domain = ""
 			}
+			jar.SetCookies(&url.URL{Scheme: "https", Host: host}, []*http.Cookie{c})
+		}
+		for _, c := range jar.Cookies(req.URL) {
+			req.AddCookie(c)
 		}
 	}
 
@@ -235,18 +219,17 @@ func trySubtitleFetch(ctx context.Context, rawURL, pot, cookieFile, outPath stri
 		return writeFileAtomic(outPath, vttBody, 0644)
 	}
 	body, jerr := fetchTimedtext(ctx, buildTimedtextURL(rawURL, pot, "json3"), cookieFile)
-	vtt, cerr := json3ToVTT(body)
-	switch {
-	case jerr != nil && err != nil:
-		return err
-	case jerr != nil:
-		return fmt.Errorf("invalid vtt content: %s: %w", truncate(string(vttBody), 200), errSubsNotServed)
-	case cerr != nil && err != nil:
-		return err
-	case cerr != nil:
-		return fmt.Errorf("invalid vtt content: %s (%v): %w", truncate(string(vttBody), 200), cerr, errSubsNotServed)
+	var vtt []byte
+	if jerr == nil {
+		vtt, jerr = json3ToVTT(body)
 	}
-	return writeFileAtomic(outPath, vtt, 0644)
+	switch {
+	case jerr == nil:
+		return writeFileAtomic(outPath, vtt, 0644)
+	case err != nil:
+		return err
+	}
+	return fmt.Errorf("invalid vtt content: %s (%v): %w", truncate(string(vttBody), 200), jerr, errSubsNotServed)
 }
 
 func withTranslationLang(rawURL, lang string) string {

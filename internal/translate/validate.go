@@ -9,29 +9,20 @@ import (
 
 // checkTarget fails when more than a quarter of the lines stayed out of targetLang (refusals, untranslated output).
 func checkTarget(src, res []string, targetLang string) error {
-	total, bad, _ := scoreValidation(src, res, targetLang)
-	if total > 0 && bad*4 <= total {
-		return nil
-	}
-	return fmt.Errorf("output failed %s language validation: %d of %d lines rejected", targetLang, bad, total)
-}
-
-func scoreValidation(src, res []string, targetLang string) (total, bad int, samples []string) {
-	const maxRejectedSamples = 5
+	bad := 0
 	for i, out := range res {
 		srcLine := ""
 		if i < len(src) {
 			srcLine = src[i]
 		}
-		if linePassesTarget(srcLine, out, targetLang) {
-			continue
-		}
-		bad++
-		if len(samples) < maxRejectedSamples {
-			samples = append(samples, fmt.Sprintf("%d", i+1))
+		if !linePassesTarget(srcLine, out, targetLang) {
+			bad++
 		}
 	}
-	return len(res), bad, samples
+	if len(res) > 0 && bad*4 <= len(res) {
+		return nil
+	}
+	return fmt.Errorf("output failed %s language validation: %d of %d lines rejected", targetLang, bad, len(res))
 }
 
 // TextLooksTarget reports whether already-translated lines (e.g. YouTube auto-translate) are mostly in targetLang.
@@ -49,11 +40,12 @@ func linePassesTarget(srcLine, line, targetLang string) bool {
 	if contextOnlyCaption(body) || keptNameLine(srcLine, body) {
 		return true
 	}
-	if looksLikePassthrough(srcLine, body) && (targetLang != "ru" || !inTargetScript(body, targetLang)) {
+	lang, _, _ := strings.Cut(strings.ToLower(strings.TrimSpace(targetLang)), "-")
+	if looksLikePassthrough(srcLine, body) && (lang != "ru" || !inTargetScript(body, lang)) {
 		return false
 	}
 
-	return hasTargetScript(body, strings.ToLower(strings.TrimSpace(strings.SplitN(targetLang, "-", 2)[0])))
+	return hasTargetScript(body, lang)
 }
 
 func hasTargetScript(body, lang string) bool {
@@ -164,30 +156,17 @@ func SanitizeTypography(s string) string {
 	return sb.String()
 }
 
+// preserveSpeakerTags puts back a speaker tag the model dropped; both slices have one entry per line.
 func preserveSpeakerTags(original, translated []string) []string {
-	out := make([]string, len(translated))
 	for i, tr := range translated {
-		tr = SanitizeTypography(tr)
-		if i >= len(original) {
-			out[i] = tr
-			continue
-		}
-		orig := original[i]
-		if match := speakerTagRe.FindString(orig); match != "" {
-			tag := strings.TrimSpace(match)
-			trTrim := strings.TrimSpace(tr)
-			if !strings.HasPrefix(trTrim, tag) && !strings.HasPrefix(trTrim, "[") && !strings.HasPrefix(trTrim, "(") {
-				out[i] = tag + " " + trTrim
-			} else {
-				out[i] = tr
-			}
-		} else {
-			out[i] = tr
+		tag := strings.TrimSpace(speakerTagRe.FindString(original[i]))
+		if tag != "" && !strings.HasPrefix(tr, tag) && !strings.HasPrefix(tr, "[") && !strings.HasPrefix(tr, "(") {
+			translated[i] = tag + " " + tr
 		}
 	}
-	return out
+	return translated
 }
 
-var speakerTagRe = regexp.MustCompile(`^(\[[^\]]+\]|\([^\)]+\)|[A-Za-z0-9_가-힣]+:)\s*`)
+var speakerTagRe = regexp.MustCompile(`^(\[[^\]]+\]|\([^\)]+\)|[0-9]*[A-Za-z_가-힣][A-Za-z0-9_가-힣]*:)\s*`)
 var bracketGroupRe = regexp.MustCompile(`\[[^]]*\]`)
 var interjectionRe = regexp.MustCompile(`^[-–—!?.\s]*[A-Za-z]{1,5}[-–—!?.\s]*$`)
