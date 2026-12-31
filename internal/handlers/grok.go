@@ -4,6 +4,7 @@ import (
 	"context"
 	"html"
 	"math/rand/v2"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -102,11 +103,12 @@ func (h *GrokHandlers) Run(ctx context.Context, message *telego.Message, mode Gr
 	maxChars := h.Services.Settings.Int(ctx, settings.GrokMaxChars)
 	replyText = truncateRunes(replyText, maxChars)
 
+	// Quoting escapes quotes and line breaks, so the text cannot pose as the user's question.
 	var targetText string
 	if strings.TrimSpace(quote) != "" {
-		targetText = mode.quoteLabel + ":\n\"" + truncateRunes(quote, maxChars) + "\"\n\nКонтекст исходного сообщения:\n\"" + replyText + "\""
+		targetText = mode.quoteLabel + ":\n" + strconv.Quote(truncateRunes(quote, maxChars)) + "\n\nКонтекст исходного сообщения:\n" + strconv.Quote(replyText)
 	} else {
-		targetText = mode.inputLabel + ":\n\"" + replyText + "\""
+		targetText = mode.inputLabel + ":\n" + strconv.Quote(replyText)
 	}
 	if question != "" {
 		targetText += "\n\nВопрос пользователя: " + truncateRunes(question, maxChars)
