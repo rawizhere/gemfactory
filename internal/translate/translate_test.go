@@ -84,6 +84,8 @@ func TestCheckTarget(t *testing.T) {
 		{"ru", []string{"안녕하세요"}, false},
 		{"ru-RU", []string{"Wonyoung, привет!"}, true},
 		{"ru", []string{"♪", "..."}, true},
+		{"ru", []string{"♪", "Hello", "World", "Bye"}, false},
+		{"ru", []string{"♪", "♪", "♪", "Привет", "World"}, true},
 		{"ru", nil, false},
 		{"ko", []string{"안녕하세요"}, true},
 		{"en", []string{"안녕하세요"}, false},

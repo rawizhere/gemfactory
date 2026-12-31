@@ -18,20 +18,25 @@ func (e *RejectedError) Error() string {
 	return fmt.Sprintf("output failed %s language validation: %d of %d lines rejected", e.lang, len(e.Lines), e.total)
 }
 
-// checkTarget wants the target alphabet in a quarter of the lines: it catches refusals and untranslated output, not single lines.
+// checkTarget wants the target alphabet in a quarter of the lines that have letters: it catches refusals and untranslated output, not single lines.
 func checkTarget(lines []string, targetLang string) error {
 	lang, _, _ := strings.Cut(strings.ToLower(strings.TrimSpace(targetLang)), "-")
 	var bad []string
+	checked := 0
 	for _, line := range lines {
 		// A line like "♪" or "..." has nothing to translate.
-		if strings.ContainsFunc(line, unicode.IsLetter) && !hasTargetScript(line, lang) {
+		if !strings.ContainsFunc(line, unicode.IsLetter) {
+			continue
+		}
+		checked++
+		if !hasTargetScript(line, lang) {
 			bad = append(bad, line)
 		}
 	}
-	if len(lines) > 0 && (len(lines)-len(bad))*4 >= len(lines) {
+	if len(lines) > 0 && (checked-len(bad))*4 >= checked {
 		return nil
 	}
-	return &RejectedError{Lines: bad, total: len(lines), lang: targetLang}
+	return &RejectedError{Lines: bad, total: checked, lang: targetLang}
 }
 
 // TextLooksTarget reports whether already-translated lines (e.g. YouTube auto-translate) are in targetLang.
