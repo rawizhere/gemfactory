@@ -220,7 +220,12 @@ type dlOpts struct {
 func (o dlOpts) sectionMs() float64 { return max(o.endMs-o.startMs, 0) }
 
 func (y *ytdlp) download(ctx context.Context, o dlOpts) error {
-	err := y.downloadViaCDN(ctx, o)
+	src, err := ParseMediaURL(o.req.URL)
+	if err != nil {
+		return err
+	}
+	o.req.URL = src.CanonicalURL
+	err = y.downloadViaCDN(ctx, o)
 	if errors.Is(err, errIncompleteStream) {
 		y.logger.Warn("incomplete stream detected, retrying with fallback fetch strategy", slog.String("url", o.req.URL), slog.Any("error", err))
 		_ = os.Remove(o.out)
