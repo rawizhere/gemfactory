@@ -84,6 +84,7 @@ func FuzzParseRequests(f *testing.F) {
 func FuzzCDNRewrite(f *testing.F) {
 	f.Add("rr8---sn-abc", "mn=sn-abc,sn-def&fvip=2", "sn-def")
 	f.Add("rr1---sn-a", "mn=sn-a,evil.com/x&fvip=@h", "evil.com/x")
+	f.Add("rr1---sn-a", "mn=sn-a,sn-b&fvip=.evil.com/", "sn-b")
 	f.Fuzz(func(t *testing.T, label, query, target string) {
 		raw := []byte(`{"url":` + quote("https://"+label+".googlevideo.com/v?"+query) + `}`)
 		for _, c := range extractFallbackCDNs(raw) {

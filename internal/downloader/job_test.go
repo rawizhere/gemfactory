@@ -255,3 +255,28 @@ func TestWaitingJobStartsWhenConcurrencyGrows(t *testing.T) {
 		t.Fatal("the waiting job did not notice the new limit")
 	}
 }
+
+func TestLongUploadKeepsItsFilesAndOneOrderEntry(t *testing.T) {
+	s := newFakeService(t, &fakeYTDLP{})
+	req := DirectRequest(shortURL, "")
+	upload := slowUpload{newRecorder(), make(chan struct{}), make(chan struct{})}
+	require.NoError(t, s.Submit(context.Background(), req, upload))
+	<-upload.started
+
+	s.mu.Lock()
+	for _, j := range s.jobs {
+		j.finishedAt = time.Now().Add(-time.Hour)
+	}
+	s.mu.Unlock()
+	_, removed, err := s.CleanStorage()
+	require.NoError(t, err)
+	require.Zero(t, removed, "an upload longer than the grace period still needs its file")
+	close(upload.finish)
+
+	w := newRecorder()
+	require.NoError(t, s.Submit(context.Background(), req, w))
+	w.wait(t)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	require.Len(t, s.order, 1)
+}

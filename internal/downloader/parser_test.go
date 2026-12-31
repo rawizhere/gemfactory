@@ -224,6 +224,12 @@ func TestDetectImplicitClipsFlags(t *testing.T) {
 	require.Equal(t, "720p", cmds[0].Quality)
 }
 
+func TestDetectImplicitClipsIgnoresLinksInParentheses(t *testing.T) {
+	reqs := DetectImplicitClips("https://youtu.be/DaLioUGhHZo 0:10 0:20 (from https://youtu.be/AAAAAAAAAAA 1:00)")
+	require.Len(t, reqs, 1)
+	require.Equal(t, "0:20", reqs[0].End)
+}
+
 func TestDetectImplicitClipsRejections(t *testing.T) {
 	cases := []string{
 		"https://www.youtube.com/watch?v=X56FLo6qslE",                      // plain URL, no timings
@@ -353,6 +359,13 @@ func TestParseRequestsRejectsOptionAsURL(t *testing.T) {
 		_, err := ParseRequests([]string{arg, "0:01", "0:05"}, ModeSubs)
 		require.Error(t, err, arg)
 	}
+}
+
+func TestParseRequestsTakesOnlyAnHTTPPrefixedURL(t *testing.T) {
+	const url = "https://youtu.be/AAAAAAAAAAA"
+	reqs, err := ParseRequests([]string{"--opt=https://youtu.be/BBBBBBBBBBB", url, "0:01", "0:05"}, ModeClip)
+	require.NoError(t, err)
+	require.Equal(t, url, reqs[0].URL)
 }
 
 func TestParseRequestsAudioWithoutTimecodes(t *testing.T) {
