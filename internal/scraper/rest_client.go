@@ -31,8 +31,7 @@ const (
 	maxPageBytes  = 64 << 20
 )
 
-// AlbumPages yields the posts published after the given time one page at a time, so only one page is in memory.
-// An error ends the sequence.
+// AlbumPages yields the posts published after the given time one page at a time to keep memory low; an error ends the sequence.
 func (c *HTTPClient) AlbumPages(ctx context.Context, after time.Time) iter.Seq2[[]AlbumPost, error] {
 	return func(yield func([]AlbumPost, error) bool) {
 		// WordPress.com edge cache answers a repeated URL with a stale copy, a per-run param forces a fresh one
