@@ -86,14 +86,65 @@ func SanitizeTypography(s string) string {
 	return sb.String()
 }
 
+var postTokenRe = regexp.MustCompile(`https?://[^\s<>()«»"]+|[#@][\p{L}\p{M}\p{N}_]+`)
+
+// restoreTokens puts back the hashtags, mentions and links the model changed.
+// It gives up when some were dropped or added, because the pairs are unknown then.
+func restoreTokens(original, translated string) string {
+	kept := map[string]int{}
+	for _, tok := range postTokenRe.FindAllString(translated, -1) {
+		kept[tok]++
+	}
+	var lost []string
+	same := map[string]int{}
+	for _, tok := range postTokenRe.FindAllString(original, -1) {
+		if same[tok] < kept[tok] {
+			same[tok]++
+		} else {
+			lost = append(lost, tok)
+		}
+	}
+	var changed []string
+	seen := map[string]int{}
+	for _, tok := range postTokenRe.FindAllString(translated, -1) {
+		if seen[tok]++; seen[tok] > same[tok] {
+			changed = append(changed, tok)
+		}
+	}
+	if len(lost) != len(changed) {
+		return translated
+	}
+	for i := range lost {
+		if lost[i][0] != changed[i][0] {
+			return translated
+		}
+	}
+	clear(seen)
+	next := 0
+	return postTokenRe.ReplaceAllStringFunc(translated, func(tok string) string {
+		if seen[tok]++; seen[tok] <= same[tok] {
+			return tok
+		}
+		next++
+		return lost[next-1]
+	})
+}
+
 func preserveSpeakerTags(original, translated []string) []string {
 	for i, tr := range translated {
 		tag := strings.TrimSpace(speakerTagRe.FindString(original[i]))
+		speech := original[i][len(speakerTagRe.FindString(original[i])):]
+		// "Host: Hi" may come back as "Ведущий: Привет"; a label the speech itself starts with stays.
+		if strings.HasSuffix(tag, ":") && !strings.HasPrefix(tr, tag) && !labelRe.MatchString(speech) {
+			tr = labelRe.ReplaceAllString(tr, "")
+		}
 		if tag != "" && !strings.HasPrefix(tr, tag) && !strings.HasPrefix(tr, "[") && !strings.HasPrefix(tr, "(") {
 			translated[i] = tag + " " + tr
 		}
 	}
 	return translated
 }
+
+var labelRe = regexp.MustCompile(`^[\p{L}\p{N}_]*\p{L}[\p{L}\p{N}_]*:\s+`)
 
 var speakerTagRe = regexp.MustCompile(`^(\[[^\]]+\]|\([^\)]+\)|[0-9]*[A-Za-z_가-힣][A-Za-z0-9_가-힣]*:)\s*`)

@@ -68,6 +68,58 @@ func TestRejectedOptionsAreDroppedAndRetried(t *testing.T) {
 	require.NotContains(t, bodies[2], "safetySettings")
 }
 
+func TestUntranslatedOutputIsRequestedOnceMore(t *testing.T) {
+	const same = `{"candidates":[{"content":{"parts":[{"text":"[\"Try again\"]"}]}}]}`
+	const good = `{"candidates":[{"content":{"parts":[{"text":"[\"Ещё раз\"]"}]}}]}`
+	for _, tt := range []struct {
+		replies []string
+		calls   int
+		want    []string
+	}{
+		{[]string{good}, 1, []string{"Ещё раз"}},
+		{[]string{same, good}, 2, []string{"Ещё раз"}},
+		{[]string{same, same, good}, 2, nil},
+	} {
+		calls := 0
+		fakeGemini(t, func(string) (int, string) { calls++; return 200, tt.replies[calls-1] })
+		out, err := Translate(t.Context(), Config{Key: "k", Model: "m"}, []string{"Try again"}, "ru", "en", "")
+		require.Equal(t, tt.want, out)
+		require.Equal(t, tt.want == nil, err != nil)
+		require.Equal(t, tt.calls, calls)
+	}
+}
+
+func TestPostKeepsTheOriginalHashtags(t *testing.T) {
+	fakeGemini(t, func(string) (int, string) {
+		return 200, `{"candidates":[{"content":{"parts":[{"text":"Первый снег!\n@joy #первыйснег #Winter"}]}}]}`
+	})
+	out, err := Post(t.Context(), Config{Key: "k", Model: "m"}, "첫눈!\n@joy #첫눈 #Winter", "ru")
+	require.NoError(t, err)
+	require.Equal(t, "Первый снег!\n@joy #첫눈 #Winter", out)
+}
+
+func TestRestoreTokens(t *testing.T) {
+	for _, tt := range []struct{ name, original, translated, want string }{
+		{"reordered tokens stay", "@a met @b #x", "#x: @b и @a", "#x: @b и @a"},
+		{"changed among kept", "#리브 #LIV #진경은", "#Лив #LIV #ЧинКёнын", "#리브 #LIV #진경은"},
+		{"link", "see https://x.com/a-b?c=1#d now", "смотри https://x.com/a-b?c=1 сейчас", "смотри https://x.com/a-b?c=1#d сейчас"},
+		{"repeated tag", "#눈 #눈", "#снег #снег", "#눈 #눈"},
+		{"dropped tag", "#눈 #비", "#снег", "#снег"},
+		{"kinds differ", "@눈", "#снег", "#снег"},
+		{"no tokens", "hi", "привет", "привет"},
+	} {
+		require.Equal(t, tt.want, restoreTokens(tt.original, tt.translated), tt.name)
+	}
+}
+
+func TestTranslatedSpeakerLabelIsNotDoubled(t *testing.T) {
+	require.Equal(t,
+		[]string{"Host: Попробуй ещё раз.", "Host: Внимание: старт", "Host: В 10:30.", "Host: Привет"},
+		preserveSpeakerTags(
+			[]string{"Host: Try again.", "Host: Attention: go", "Host: At 10:30.", "Host: Hi"},
+			[]string{"Ведущий: Попробуй ещё раз.", "Внимание: старт", "В 10:30.", "Host: Привет"}))
+}
+
 func TestThinkingModes(t *testing.T) {
 	for mode, want := range map[string]string{"default": "", "": "", "minimal": `"thinkingLevel":"MINIMAL"`, "budget0": `"thinkingBudget":0`} {
 		var body string
