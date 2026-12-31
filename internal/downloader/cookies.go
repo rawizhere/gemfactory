@@ -71,7 +71,7 @@ func ParseNetscapeCookies(content string) []*http.Cookie {
 			continue
 		}
 		c := &http.Cookie{Domain: domain, HttpOnly: l.HTTPOnly, Path: f[2], Secure: strings.EqualFold(f[3], "true"), Name: f[5], Value: f[6], Expires: exp}
-		if c.Valid() != nil {
+		if c.Valid() != nil || strings.TrimPrefix(domain, ".") == "" {
 			continue
 		}
 		out = append(out, c)

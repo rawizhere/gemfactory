@@ -369,3 +369,40 @@ func TestSubsRejectsNonSubtitlePayloads(t *testing.T) {
 		require.NoFileExists(t, out, name)
 	}
 }
+
+func TestSubsCookiesAreScopedToTheirDomain(t *testing.T) {
+	line := func(domain, sub, expiry, name string) string {
+		return strings.Join([]string{domain, sub, "/", "TRUE", expiry, name, "v"}, "\t") + "\n"
+	}
+	file := filepath.Join(t.TempDir(), "c.txt")
+	require.NoError(t, os.WriteFile(file, []byte(
+		line(".youtube.com", "TRUE", "0", "domain")+
+			line("www.youtube.com", "FALSE", "4102444800", "host")+
+			line("youtube.com", "FALSE", "0", "apexonly")+
+			line(".youtube.com", "TRUE", "1", "expired")+
+			line(".example.com", "TRUE", "0", "foreign")), 0600))
+	var sent []string
+	stubHTTP(t, func(r *http.Request) (int, string) {
+		for _, c := range r.Cookies() {
+			sent = append(sent, c.Name)
+		}
+		return 200, ""
+	})
+	_, err := fetchTimedtext(context.Background(), "https://www.youtube.com/api/timedtext", file)
+	require.NoError(t, err)
+	require.ElementsMatch(t, []string{"domain", "host"}, sent)
+}
+
+func TestSubsParseNetscapeRejectsBadRows(t *testing.T) {
+	got := ParseNetscapeCookies(strings.Join([]string{
+		".a.com TRUE / TRUE 0 spaces v",
+		".a.com\tMAYBE\t/\tTRUE\t0\tflag\tv",
+		".a.com\tTRUE\trelative\tTRUE\t0\tpath\tv",
+		".a.com\tTRUE\t/\tTRUE\t0\tbad name\tv",
+		".\tFALSE\t/\tTRUE\t0\tnodomain\tv",
+		".A.com\tFALSE\t/\tTRUE\t0\tok\tv",
+	}, "\n"))
+	require.Len(t, got, 1)
+	require.Equal(t, "ok", got[0].Name)
+	require.Equal(t, "a.com", got[0].Domain)
+}

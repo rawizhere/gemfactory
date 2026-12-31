@@ -157,8 +157,9 @@ func fetchTimedtext(ctx context.Context, rawURL, cookieFile string) ([]byte, err
 						scheme = "http"
 					}
 					domain := strings.TrimPrefix(c.Domain, ".")
-					if domain == "" {
-						continue
+					// The jar treats any Domain attribute as covering subdomains, so a host-only cookie must have none.
+					if domain == c.Domain {
+						c.Domain = ""
 					}
 					path := c.Path
 					if path == "" {
