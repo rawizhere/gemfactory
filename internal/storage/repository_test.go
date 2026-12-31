@@ -197,7 +197,9 @@ func TestMigrateRefusesADirtySchema(t *testing.T) {
 	db := testDB(t)
 	_, err := db.db.ExecContext(t.Context(), "UPDATE gemfactory.schema_migrations SET dirty = true")
 	require.NoError(t, err)
-	t.Cleanup(func() { _, _ = db.db.ExecContext(context.Background(), "UPDATE gemfactory.schema_migrations SET dirty = false") })
+	t.Cleanup(func() {
+		_, _ = db.db.ExecContext(context.Background(), "UPDATE gemfactory.schema_migrations SET dirty = false")
+	})
 	err = Migrate(t.Context(), db.db.DB, slog.New(slog.DiscardHandler))
 	require.ErrorContains(t, err, "failed halfway")
 }
