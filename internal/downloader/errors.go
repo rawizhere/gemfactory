@@ -24,6 +24,8 @@ const (
 	errUnavailable       userError = "Video is unavailable or removed."
 	errRateLimited       userError = "YouTube rate limit reached. Please try again later."
 	errVideoServerDown   userError = "YouTube's video server did not respond. Please try again later."
+	errNoTweet           userError = "no data from X: the post is deleted or hidden"
+	errEmptyPost         userError = "post has no photos or videos"
 )
 
 var knownFailures = []struct {

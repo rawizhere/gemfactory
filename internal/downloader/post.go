@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"hash/maphash"
 	"html"
@@ -89,7 +88,7 @@ func (s *Service) producePost(ctx context.Context, j *job) (Result, error) {
 		return Result{}, fmt.Errorf("post lookup failed: %w", err)
 	}
 	if len(src.items) == 0 {
-		return Result{}, errors.New("post has no photos or videos")
+		return Result{}, errEmptyPost
 	}
 
 	meta := &SourceMeta{Description: src.text, Tags: textHashtags(src.text)}
@@ -324,7 +323,7 @@ func (s *Service) fetchTweet(ctx context.Context, id, rawURL, cookieFile string)
 	if runErr != nil {
 		return nil, runErr
 	}
-	return nil, fmt.Errorf("no data from X: the post is deleted or hidden")
+	return nil, errNoTweet
 }
 
 // findTweet returns the post with the given ID from anywhere in an X API response, or nil.

@@ -248,3 +248,13 @@ func TestTweetManifestWithoutTextIsRefetched(t *testing.T) {
 	}
 	require.EqualValues(t, 1, fetches.Load())
 }
+
+func TestUnavailableTweetSaysWhy(t *testing.T) {
+	for response, want := range map[string]string{
+		`{"__typename": "TweetTombstone"}`:                 "no data from X: the post is deleted or hidden",
+		`{"rest_id": "42", "legacy": {"full_text": "hi"}}`: "post has no photos or videos",
+	} {
+		s, _ := newTweetService(t, response)
+		require.Equal(t, want, failure(t, s, DirectRequest("https://x.com/u/status/42", "")))
+	}
+}
