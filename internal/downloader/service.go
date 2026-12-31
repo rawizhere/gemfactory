@@ -417,26 +417,24 @@ func (s *Service) workbenchDir(videoID string) string {
 	return dir
 }
 
-func (s *Service) GetStorageUsage() (totalBytes int64, fileCount int, err error) {
-	s.mu.Lock()
-	dir := s.dataDir
-	s.mu.Unlock()
-
-	if _, err := os.Stat(dir); os.IsNotExist(err) {
-		return 0, 0, nil
-	}
-
-	err = filepath.Walk(dir, func(path string, info os.FileInfo, err error) error {
-		if err != nil {
-			return nil
-		}
-		if !info.IsDir() {
-			totalBytes += info.Size()
-			fileCount++
+// diskUsage sizes the files under path; unreadable entries are skipped and reported in err.
+func diskUsage(path string) (bytes int64, files int, err error) {
+	_ = filepath.Walk(path, func(_ string, info os.FileInfo, walkErr error) error {
+		if walkErr != nil {
+			err = errors.Join(err, walkErr)
+		} else if !info.IsDir() {
+			bytes += info.Size()
+			files++
 		}
 		return nil
 	})
-	return totalBytes, fileCount, err
+	return bytes, files, err
+}
+
+func (s *Service) GetStorageUsage() (totalBytes int64, fileCount int, err error) {
+	// A missing directory or a file removed mid-walk must not fail the panel.
+	totalBytes, fileCount, _ = diskUsage(s.dataDir)
+	return totalBytes, fileCount, nil
 }
 
 func (s *Service) CleanStorage() (freedBytes int64, removedFiles int, err error) {
@@ -460,18 +458,7 @@ func (s *Service) CleanStorage() (freedBytes int64, removedFiles int, err error)
 			continue
 		}
 		targetPath := filepath.Join(dir, name)
-		var targetBytes int64
-		var targetFiles int
-		walkErr := filepath.Walk(targetPath, func(path string, info os.FileInfo, err error) error {
-			if err != nil {
-				return err
-			}
-			if !info.IsDir() {
-				targetBytes += info.Size()
-				targetFiles++
-			}
-			return nil
-		})
+		targetBytes, targetFiles, walkErr := diskUsage(targetPath)
 		if walkErr != nil {
 			err = errors.Join(err, walkErr)
 			continue
