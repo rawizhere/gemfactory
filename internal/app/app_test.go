@@ -110,6 +110,7 @@ func TestRoutes(t *testing.T) {
 		{"command wins over its link", "/start " + url, "Welcome!"},
 		{"link with timecodes", url + " 0:01 0:02 0:03 0:04", "2 clips requested"},
 		{"bare link", url, "To cut a clip"},
+		{"bare link offers the full track", url, "Or extract the full audio track:\n<code>/mp3 " + url + "</code>"},
 		{"ordinary text", "hello", ""},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
