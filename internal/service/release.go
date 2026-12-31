@@ -238,7 +238,7 @@ func findExisting(existing []model.Release, release *model.Release) *model.Relea
 	for _, matchRule := range []func(r *model.Release) bool{
 		func(r *model.Release) bool { return r.SourceURL != "" && r.SourceURL == release.SourceURL },
 		func(r *model.Release) bool { return sameText(r.AlbumName, release.AlbumName) },
-		func(r *model.Release) bool { return sameText(r.Title, release.Title) },
+		func(r *model.Release) bool { return sameTitle(r, release) },
 		func(r *model.Release) bool { return r.TitleTrack == release.TitleTrack && sameSong(r) },
 		sameSong,
 		func(r *model.Release) bool { return isDuplicateOf(r, release) || isDuplicateOf(release, r) },
@@ -356,7 +356,6 @@ func (s *ReleaseService) parseReleases(ctx context.Context, releases iter.Seq2[s
 				slog.String("date", scraped.Date.Format(time.DateOnly)))
 			continue
 		}
-
 		rows, ok, err := s.upsert(ctx, &model.Release{
 			ArtistID:      artist.ArtistID,
 			DisplayArtist: scraped.Artist,

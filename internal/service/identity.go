@@ -15,11 +15,17 @@ func isDuplicateOf(row, other *model.Release) bool {
 	if !row.Date.Equal(other.Date) {
 		return false
 	}
-	if sameText(row.AlbumName, other.AlbumName) || sameText(row.Title, other.Title) {
+	if sameText(row.AlbumName, other.AlbumName) || sameTitle(row, other) {
 		return true
 	}
 	return row.AlbumName == "" &&
 		(samePost(row, other) || sameText(row.Title, other.AlbumName) || sameText(row.TitleTrack, other.TitleTrack))
+}
+
+// sameTitle ignores event labels such as "MV Release", which two albums can share.
+func sameTitle(a, b *model.Release) bool {
+	return sameText(a.Title, b.Title) &&
+		(a.AlbumName == "" || b.AlbumName == "" || sameText(a.Title, a.AlbumName) || sameText(a.Title, b.AlbumName))
 }
 
 func isPlaceholderFor(release, full *model.Release) bool {
