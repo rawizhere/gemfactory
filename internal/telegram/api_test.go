@@ -212,6 +212,12 @@ func FuzzSplitMessage(f *testing.F) {
 	})
 }
 
+func TestSplitKeepsRunesWholeInsideAnOversizedTag(t *testing.T) {
+	for _, chunk := range splitMessage("<a href=\""+strings.Repeat("ы", 60)+"\">x</a>", 40) {
+		require.True(t, utf8.ValidString(chunk), "%q", chunk)
+	}
+}
+
 func TestSplitKeepsTagAttributesAcrossChunks(t *testing.T) {
 	chunks := splitMessage("<a href=\"https://e.com/x\">one\ntwo\nthree</a>", 34)
 	require.Greater(t, len(chunks), 1)

@@ -627,6 +627,9 @@ func splitPoint(line string, limit int) int {
 	if cut := beforeOpen(line, end); cut > 0 {
 		return cut
 	}
+	if end > 0 {
+		return end
+	}
 	return limit
 }
 
