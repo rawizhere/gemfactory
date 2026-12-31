@@ -89,13 +89,6 @@ func (p *Postgres) GetDB() *bun.DB {
 	return p.db
 }
 
-// Ping checks the connection with a 5 second limit.
-func (p *Postgres) Ping() error {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	return p.PingContext(ctx)
-}
-
 // PingContext checks the connection until ctx ends.
 func (p *Postgres) PingContext(ctx context.Context) error {
 	return p.db.PingContext(ctx)

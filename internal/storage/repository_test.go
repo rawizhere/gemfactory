@@ -191,6 +191,9 @@ func TestCookieRepository(t *testing.T) {
 	n, err := repo.Delete(t.Context(), domain)
 	require.NoError(t, err)
 	require.Equal(t, 1, n)
+	list, err = repo.GetAll(t.Context())
+	require.NoError(t, err)
+	require.NotNil(t, list, "the panel gets [], not null")
 }
 
 func TestMigrateRefusesADirtySchema(t *testing.T) {

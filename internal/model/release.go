@@ -29,7 +29,6 @@ type Release struct {
 
 type ReleaseRepository interface {
 	GetAll(ctx context.Context) ([]Release, error)
-	GetByArtistID(ctx context.Context, artistID int) ([]Release, error)
 	GetByArtist(ctx context.Context, artistName string) ([]Release, error)
 	GetByDateRange(ctx context.Context, start, end time.Time) ([]Release, error)
 	GetTotalCount(ctx context.Context) (int, error)
