@@ -23,6 +23,7 @@ const (
 	errPrivate           userError = "Video is private or members-only. Cookies from an authorized account are required."
 	errUnavailable       userError = "Video is unavailable or removed."
 	errRateLimited       userError = "YouTube rate limit reached. Please try again later."
+	errTranslation       userError = "Subtitle translation failed. Please try again later or choose another interval."
 	errVideoServerDown   userError = "YouTube's video server did not respond. Please try again later."
 	errNoTweet           userError = "no data from X: the post is deleted or hidden"
 	errEmptyPost         userError = "post has no photos or videos"

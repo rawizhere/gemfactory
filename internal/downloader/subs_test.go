@@ -117,6 +117,26 @@ func TestSubsLLMFailureFallsBackToYouTube(t *testing.T) {
 	require.Equal(t, []string{translated}, vttTextLines(r.outPath), "a failed fallback keeps the source subtitles")
 }
 
+func TestSubsBothTranslationsFailedMessage(t *testing.T) {
+	gemini(t, http.StatusBadRequest, "")
+	stubHTTP(t, func(r *http.Request) (int, string) {
+		if r.URL.Query().Get("tlang") != "" {
+			return 429, ""
+		}
+		return 200, oneCue("Hello there my friend")
+	})
+	s, meta, r := subsFixture(t, "ru")
+	_, _, err := s.subs.forClip(context.Background(), meta, r)
+	require.ErrorIs(t, err, errRateLimited, "the log keeps YouTube's answer")
+	require.Equal(t, errTranslation.Error(), userMessage(err))
+
+	ctx, cancel := context.WithCancel(context.Background())
+	s, meta, r = subsFixture(t, "ru")
+	r.onTranslate = func(string) { cancel() }
+	_, _, err = s.subs.forClip(ctx, meta, r)
+	require.Equal(t, "Download cancelled.", userMessage(err))
+}
+
 func TestSubsFetchErrorNamesBothPaths(t *testing.T) {
 	stubHTTP(t, func(*http.Request) (int, string) { return 429, "" })
 	s, meta, r := subsFixture(t, "en")

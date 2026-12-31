@@ -7,22 +7,33 @@ import (
 	"unicode"
 )
 
-// checkTarget fails when more than a quarter of the lines stayed out of targetLang (refusals, untranslated output).
+// RejectedError keeps the rejected lines for the log; subtitle text stays out of the message.
+type RejectedError struct {
+	Lines []string
+	total int
+	lang  string
+}
+
+func (e *RejectedError) Error() string {
+	return fmt.Sprintf("output failed %s language validation: %d of %d lines rejected", e.lang, len(e.Lines), e.total)
+}
+
+// checkTarget wants more than half of the lines in targetLang: a refusal fails, a joke kept in the original does not.
 func checkTarget(src, res []string, targetLang string) error {
-	bad := 0
+	var bad []string
 	for i, out := range res {
 		srcLine := ""
 		if i < len(src) {
 			srcLine = src[i]
 		}
 		if !linePassesTarget(srcLine, out, targetLang) {
-			bad++
+			bad = append(bad, out)
 		}
 	}
-	if len(res) > 0 && bad*4 <= len(res) {
+	if len(bad)*2 < len(res) {
 		return nil
 	}
-	return fmt.Errorf("output failed %s language validation: %d of %d lines rejected", targetLang, bad, len(res))
+	return &RejectedError{Lines: bad, total: len(res), lang: targetLang}
 }
 
 // TextLooksTarget reports whether already-translated lines (e.g. YouTube auto-translate) are mostly in targetLang.

@@ -2,6 +2,7 @@ package translate
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -89,12 +90,22 @@ func TestPostRepeatsTheTargetLanguageAfterThePost(t *testing.T) {
 	require.Contains(t, body, `Write the translation in Russian.`)
 }
 
-func TestCheckTargetQuarterThreshold(t *testing.T) {
+func TestCheckTargetHalfThreshold(t *testing.T) {
 	src := []string{"one two", "three four", "five six", "seven eight"}
 	require.NoError(t, checkTarget(src, []string{"раз", "два", "три", "seven eight"}, "ru"))
 	err := checkTarget(src, []string{"раз", "два", "five six", "seven eight"}, "ru")
 	require.ErrorContains(t, err, "2 of 4 lines rejected")
 	require.NotContains(t, err.Error(), "five", "subtitle text stays out of errors")
+	rejected, ok := errors.AsType[*RejectedError](err)
+	require.True(t, ok)
+	require.Equal(t, []string{"five six", "seven eight"}, rejected.Lines)
+}
+
+// evCzb_h-nRI on 2026-12-31: a joke about a misspoken "Your Majesty" stays in Latin.
+func TestCheckTargetKeepsAJokeLeftInLatin(t *testing.T) {
+	src := []string{"Hold on", "You know what I mean?", "Your Madistic(?)", "Your Majistic", "Tuck your chin in a bit", "Your Majistick!", "Why won't my chin work?", "Your Majistic!", "Yeah, sure..."}
+	res := []string{"Подождите", "Понимаешь?", src[2], src[3], "Опусти подбородок", src[5], "Почему не выходит?", src[7], "Ага, конечно..."}
+	require.NoError(t, checkTarget(src, res, "ru"))
 }
 
 func TestModelStatusesAreKeptPerKey(t *testing.T) {

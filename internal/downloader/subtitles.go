@@ -84,11 +84,19 @@ func (s *subtitles) translate(ctx context.Context, cfg translate.Config, title s
 	if err == nil {
 		return provider, nil
 	}
+	var lines []string
+	if rejected, ok := errors.AsType[*translate.RejectedError](err); ok {
+		lines = rejected.Lines[:min(len(rejected.Lines), 5)]
+	}
 	s.logger.Warn("llm translation failed, falling back to youtube auto-translate",
-		slog.String("video_id", r.videoID), slog.Any("error", err))
+		slog.String("video_id", r.videoID), slog.Any("error", err), slog.Any("rejected_lines", lines))
 	provider, yerr := s.youtubeTranslation(ctx, r, track)
+	if yerr != nil && ctx.Err() != nil {
+		return "", ctx.Err()
+	}
 	if yerr != nil {
-		return "", fmt.Errorf("%w; youtube fallback: %w", err, yerr)
+		// userMessage shows the first known cause, so errTranslation must come before YouTube's.
+		return "", fmt.Errorf("%w: %w; youtube fallback: %w", errTranslation, err, yerr)
 	}
 	return provider + "-fallback", nil
 }
