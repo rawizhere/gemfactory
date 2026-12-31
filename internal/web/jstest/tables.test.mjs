@@ -247,3 +247,9 @@ test('a partly saved cookie paste still shows the saved domains', async () => {
   assert.equal($('#cookie-add .msg').textContent, 'internal error');
   assert.equal($$('#cookies-table tbody tr').length, 1);
 });
+
+test('an unreadable cookie record is not reported as valid', async () => {
+  serve({ 'GET /api/cookies': [{ domain: 'a.com', health: 'unknown' }] });
+  await cookies.loadCookies();
+  assert.equal($('#cookies-table .badge').textContent, 'unknown');
+});

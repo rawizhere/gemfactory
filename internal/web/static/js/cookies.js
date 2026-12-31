@@ -26,6 +26,9 @@ function cookieHealthBadge(c) {
   } else if (c.health === 'empty') {
     cls = 'badge expired';
     label = 'no cookies';
+  } else if (c.health === 'unknown') {
+    cls = 'badge';
+    label = 'unknown';
   }
 
   return el('span', { class: cls }, label);
