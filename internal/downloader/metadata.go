@@ -81,11 +81,7 @@ func FormatCaption(title string, tags []string) string {
 	}
 	caption := "<b>" + html.EscapeString(title) + "</b>"
 	if len(tags) > 0 {
-		escaped := make([]string, len(tags))
-		for i, tag := range tags {
-			escaped[i] = html.EscapeString(tag)
-		}
-		caption += "\n\n" + strings.Join(escaped, " ")
+		caption += "\n\n" + html.EscapeString(strings.Join(tags, " "))
 	}
 	return caption
 }
