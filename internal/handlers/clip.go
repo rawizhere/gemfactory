@@ -214,10 +214,9 @@ func (h *ClipHandlers) newCard(ctx context.Context, chatID int64, req downloader
 	if h.Services.Settings.Bool(ctx, settings.WidgetProgressEnabled) {
 		c.lastRender = progressChatData(c.view)
 		params := &telego.SendWidgetParams{
-			ChatID:   telegoutil.ID(chatID),
-			HTML:     progressWidgetHTML,
-			ChatData: c.lastRender,
-
+			ChatID:          telegoutil.ID(chatID),
+			HTML:            progressWidgetHTML,
+			ChatData:        c.lastRender,
 			ReplyParameters: telegram.ReplyTo(replyTo),
 		}
 		msg, err := h.TG.SendWidget(ctx, params)
@@ -559,11 +558,10 @@ func presetScript(req downloader.ClipRequest) string {
 
 func (h *ClipHandlers) sendClipWidget(ctx context.Context, chatID int64, req downloader.ClipRequest, replyToMsgID int) bool {
 	params := &telego.SendWidgetParams{
-		ChatID:       telegoutil.ID(chatID),
-		HTML:         strings.Replace(clipWidgetHTML, "</body>", presetScript(req)+"</body>", 1),
-		ChatData:     encodeClipWidgetData(req.URL, false),
-		AllowQueries: true,
-
+		ChatID:          telegoutil.ID(chatID),
+		HTML:            strings.Replace(clipWidgetHTML, "</body>", presetScript(req)+"</body>", 1),
+		ChatData:        encodeClipWidgetData(req.URL, false),
+		AllowQueries:    true,
 		ReplyParameters: telegram.ReplyTo(replyToMsgID),
 	}
 	msg, err := h.TG.SendWidget(ctx, params)
