@@ -73,8 +73,9 @@ func splitDialogueLines(s string) string {
 }
 
 type vttCue struct {
-	start, end float64
-	lines      []string
+	start, end     float64
+	lines          []string
+	noStart, noEnd bool // the timing did not parse and is filled in from the neighbours
 }
 
 // parseVTT reads WebVTT cues, tolerating YouTube quirks: CRLF, cue settings after the timing,
@@ -82,12 +83,9 @@ type vttCue struct {
 func parseVTT(data []byte) []vttCue {
 	var cues []vttCue
 	var cur *vttCue
-	var noStart, noEnd []bool
-	var curNoStart, curNoEnd bool
 	flush := func() {
 		if cur != nil && len(cur.lines) > 0 {
 			cues = append(cues, *cur)
-			noStart, noEnd = append(noStart, curNoStart), append(noEnd, curNoEnd)
 		}
 		cur = nil
 	}
@@ -96,7 +94,7 @@ func parseVTT(data []byte) []vttCue {
 			flush()
 			start, err1 := parseCueTime(l)
 			end, err2 := parseCueTime(r)
-			cur, curNoStart, curNoEnd = &vttCue{start: start, end: end}, err1 != nil, err2 != nil
+			cur = &vttCue{start: start, end: end, noStart: err1 != nil, noEnd: err2 != nil}
 			continue
 		}
 		if cur == nil {
@@ -114,20 +112,21 @@ func parseVTT(data []byte) []vttCue {
 	}
 	flush()
 	for i := range cues {
-		if noStart[i] {
-			cues[i].start = 0
+		c := &cues[i]
+		if c.noStart {
+			c.start = 0
 			if i > 0 {
-				cues[i].start = cues[i-1].end
+				c.start = cues[i-1].end
 			}
 		}
-		if noEnd[i] {
-			cues[i].end = cues[i].start + defaultCueMs
-			if i+1 < len(cues) && !noStart[i+1] && cues[i+1].start > cues[i].start {
-				cues[i].end = cues[i+1].start
+		if c.noEnd {
+			c.end = c.start + defaultCueMs
+			if i+1 < len(cues) && !cues[i+1].noStart && cues[i+1].start > c.start {
+				c.end = cues[i+1].start
 			}
 		}
-		if (noStart[i] || noEnd[i]) && cues[i].end <= cues[i].start {
-			cues[i].end = cues[i].start + defaultCueMs
+		if (c.noStart || c.noEnd) && c.end <= c.start {
+			c.end = c.start + defaultCueMs
 		}
 	}
 	return cues
