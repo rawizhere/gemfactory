@@ -14,7 +14,6 @@ import (
 	"gemfactory/internal/scraper"
 )
 
-// memReleases keeps the (artist, date, source) unique index of the releases table.
 type memReleases struct {
 	model.ReleaseRepository
 	rows   []model.Release
@@ -58,7 +57,6 @@ func (m *memReleases) Delete(_ context.Context, id int) error {
 	return nil
 }
 
-// scrapedFrom turns fuzz bytes into the events of three posts with unrelated albums.
 func scrapedFrom(data []byte) (out []scraper.Release) {
 	pick := func(b byte, from ...string) string { return from[int(b)%len(from)] }
 	for ; len(data) >= 3; data = data[3:] {
@@ -93,7 +91,7 @@ func state(rows []model.Release) (out []model.Release) {
 	return out
 }
 
-// shortcut: posts sharing an album name can still rewrite each other, fixing that needs grouping before matching.
+// shortcut: posts sharing an album name can still rewrite each other, group them before matching if that shows up in the logs.
 func FuzzRescrapingWritesNothing(f *testing.F) {
 	f.Add([]byte{0, 0, 0, 0, 1, 0, 1, 0, 0})
 	f.Fuzz(func(t *testing.T, data []byte) {

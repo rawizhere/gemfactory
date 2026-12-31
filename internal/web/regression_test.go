@@ -72,7 +72,6 @@ func TestRequestBodyIsBounded(t *testing.T) {
 	require.Empty(t, cfg.values)
 }
 
-// fakeGemini records the last request and answers it with status and body.
 func fakeGemini(t *testing.T, status int, body string) (request *string) {
 	t.Helper()
 	request = new(string)
@@ -179,7 +178,6 @@ type stubReleases struct {
 
 func (s stubReleases) GetAll(context.Context) ([]model.Release, error) { return s.releases, nil }
 
-// The page's CSP forbids inline script and style, and native dialogs were replaced by confirmDialog and toasts.
 func TestPanelMarkup(t *testing.T) {
 	page, err := fs.ReadFile(staticFS, "static/index.html")
 	require.NoError(t, err)
@@ -189,7 +187,7 @@ func TestPanelMarkup(t *testing.T) {
 
 	for _, control := range regexp.MustCompile(`<(input|select|textarea)\b[^>]*>`).FindAllString(html, -1) {
 		if strings.Contains(control, `type="file"`) || strings.Contains(control, `type="checkbox"`) {
-			continue // the hidden file picker, and checkboxes wrapped in their label
+			continue
 		}
 		if id := regexp.MustCompile(`\sid="([^"]+)"`).FindStringSubmatch(control); id != nil && strings.Contains(html, `for="`+id[1]+`"`) {
 			continue
@@ -222,7 +220,6 @@ func TestEveryEditableSettingHasAControl(t *testing.T) {
 	}
 }
 
-// The repository returns a nil slice for an empty table, and the panel expects an array.
 func TestListArtistsOfAnEmptyTableIsAnArray(t *testing.T) {
 	s := &Server{Deps: Deps{Artists: &stubArtists{}}}
 	rec := httptest.NewRecorder()

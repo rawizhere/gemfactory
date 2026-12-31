@@ -2,8 +2,7 @@ import { $, el, dataTable, renderReleaseLinks, debounce } from './api.js';
 import { getReleasesList } from './releases.js';
 import { getArtistsList } from './artists.js';
 
-// The first day of the month on screen.
-let shown = monthStart(new Date().getFullYear(), new Date().getMonth());
+let shownMonth = monthStart(new Date().getFullYear(), new Date().getMonth());
 
 function monthStart(year, month) {
   return new Date(year, month, 1);
@@ -43,11 +42,11 @@ function scheduleRow(r, gender, today) {
 
 export function renderSchedule() {
   const box = $('#schedule-table');
-  const label = shown.toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
+  const label = shownMonth.toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
   box.textContent = '';
   $('#sched-current-month').textContent = label;
 
-  const monthPrefix = isoDate(shown).slice(0, 7);
+  const monthPrefix = isoDate(shownMonth).slice(0, 7);
   const genders = new Map(getArtistsList().map((a) => [a.name.toLowerCase(), a.gender]));
   const genderOf = (r) => genders.get((r.artist || '').toLowerCase());
   const genderFilter = $('#sched-gender').value;
@@ -84,13 +83,13 @@ function scrollToToday(wrap) {
 }
 
 function showMonth(year, month) {
-  shown = monthStart(year, month);
+  shownMonth = monthStart(year, month);
   renderSchedule();
 }
 
 export function initSchedule() {
-  $('#sched-prev-month').addEventListener('click', () => showMonth(shown.getFullYear(), shown.getMonth() - 1));
-  $('#sched-next-month').addEventListener('click', () => showMonth(shown.getFullYear(), shown.getMonth() + 1));
+  $('#sched-prev-month').addEventListener('click', () => showMonth(shownMonth.getFullYear(), shownMonth.getMonth() - 1));
+  $('#sched-next-month').addEventListener('click', () => showMonth(shownMonth.getFullYear(), shownMonth.getMonth() + 1));
   $('#sched-today-btn').addEventListener('click', () => showMonth(new Date().getFullYear(), new Date().getMonth()));
   $('#sched-gender').addEventListener('change', renderSchedule);
 

@@ -54,7 +54,6 @@ function renderGeneralCard(root, ctx) {
   ])]));
 }
 
-// keySection returns the API key row and the card head whose status follows it.
 function keySection(ctx) {
   const status = keyStatus(ctx);
   const dot = el('span', { class: `status-dot ${status.dot}` });

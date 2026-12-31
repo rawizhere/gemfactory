@@ -104,6 +104,5 @@ func yearStart(year string) (time.Time, error) {
 	if err != nil || y <= 0 {
 		return time.Time{}, fmt.Errorf("invalid year: %q", year)
 	}
-	// January releases need a longer lookback
 	return time.Date(y, time.January, 1, 0, 0, 0, 0, time.UTC).AddDate(0, 0, -90), nil
 }

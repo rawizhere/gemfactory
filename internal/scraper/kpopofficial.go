@@ -266,13 +266,11 @@ func parseEventPageFromDoc(doc *goquery.Document, url string) []*Release {
 	return releases
 }
 
-// inPeriod reports whether d falls in the year, and in the month unless that is empty.
 func inPeriod(d time.Time, month, year string) bool {
 	y, _ := strconv.Atoi(strings.TrimSpace(year))
 	return !d.IsZero() && d.Year() == y && (month == "" || int(d.Month()) == model.MonthNumber(month))
 }
 
-// textWithoutLinks returns the cell text without the links whose label holds one of the words.
 func textWithoutLinks(cell *goquery.Selection, words ...string) string {
 	clone := cell.Clone()
 	clone.Find("a").FilterFunction(func(_ int, a *goquery.Selection) bool {

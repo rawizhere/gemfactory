@@ -37,7 +37,6 @@ func FuzzArtistFind(f *testing.F) {
 			return
 		}
 		idx := newArtistIndex([]model.Artist{{ArtistID: 1, Name: name}})
-		// a name holding a collab word is ambiguous next to a second artist
 		for _, word := range strings.Fields(strings.ToLower(name)) {
 			if word == "x" || word == "feat" || word == "ft" || word == "with" {
 				return
@@ -54,7 +53,6 @@ func FuzzArtistFind(f *testing.F) {
 	})
 }
 
-// d43b9fd: near matches are other artists, accented letters included.
 func TestArtistFindNeedsTheWholeName(t *testing.T) {
 	idx := newArtistIndex([]model.Artist{{ArtistID: 1, Name: "ZO"}, {ArtistID: 2, Name: "PLAVE"}})
 	for _, other := range []string{"Zoé", "PLAVES", "PLAV", "PLAVO"} {

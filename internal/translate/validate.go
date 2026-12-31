@@ -18,13 +18,11 @@ func (e *RejectedError) Error() string {
 	return fmt.Sprintf("output failed %s language validation: %d of %d lines rejected", e.lang, len(e.Lines), e.total)
 }
 
-// checkTarget wants the target alphabet in a quarter of the lines that have letters: it catches refusals and untranslated output, not single lines.
 func checkTarget(lines []string, targetLang string) error {
 	lang, _, _ := strings.Cut(strings.ToLower(strings.TrimSpace(targetLang)), "-")
 	var bad []string
 	checked := 0
 	for _, line := range lines {
-		// A line like "♪" or "..." has nothing to translate.
 		if !strings.ContainsFunc(line, unicode.IsLetter) {
 			continue
 		}
@@ -88,7 +86,6 @@ func SanitizeTypography(s string) string {
 	return sb.String()
 }
 
-// preserveSpeakerTags puts back a speaker tag the model dropped; both slices have one entry per line.
 func preserveSpeakerTags(original, translated []string) []string {
 	for i, tr := range translated {
 		tag := strings.TrimSpace(speakerTagRe.FindString(original[i]))

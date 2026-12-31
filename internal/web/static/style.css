@@ -183,7 +183,6 @@ section[role="tabpanel"] {
   padding-top: 0.25rem;
 }
 
-/* Cards */
 .parser-card, .add-box, .settings-card, .trans-general-card,
 .pipeline-test-card, .pipeline-detail-card, .pipeline-prompt-details {
   background: var(--surface);
@@ -191,7 +190,6 @@ section[role="tabpanel"] {
   border-radius: 6px;
 }
 
-/* Parser Tool Card */
 .parser-card {
   padding: 0.65rem 0.85rem;
   margin-bottom: 0.75rem;

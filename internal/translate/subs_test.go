@@ -99,7 +99,6 @@ func TestRejectedLinesStayOutOfTheMessage(t *testing.T) {
 	require.Equal(t, []string{"five six", "seven eight"}, rejected.Lines)
 }
 
-// evCzb_h-nRI on 2026-12-31: a joke about a misspoken "Your Majesty" stays in Latin.
 func TestCheckTargetKeepsAJokeLeftInLatin(t *testing.T) {
 	require.NoError(t, checkTarget([]string{"Понимаешь?", "Your Madistic(?)", "Your Majistic", "Опусти подбородок", "Your Majistick!", "Your Majistic!"}, "ru"))
 }

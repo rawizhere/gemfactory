@@ -75,7 +75,7 @@ func splitDialogueLines(s string) string {
 type vttCue struct {
 	start, end     float64
 	lines          []string
-	noStart, noEnd bool // the timing did not parse and is filled in from the neighbours
+	noStart, noEnd bool
 }
 
 // parseVTT reads WebVTT cues, tolerating YouTube quirks: CRLF, cue settings after the timing,

@@ -337,7 +337,6 @@ func (p *progressFileReader) Name() string {
 	return p.file.Name()
 }
 
-// openUpload opens filePath and reports progress if onProgress is set; done closes the file after the last report.
 func openUpload(filePath string, onProgress UploadProgressCallback) (reader telegoapi.NamedReader, done func(), err error) {
 	f, err := os.Open(filePath)
 	if err != nil {
@@ -613,7 +612,6 @@ func splitMessage(text string, limit int) []string {
 	return rebalanceHTMLTags(chunks)
 }
 
-// splitPoint picks where to cut a line longer than limit: at a space or comma if possible, never inside a tag or entity.
 func splitPoint(line string, limit int) int {
 	if i := strings.LastIndexAny(line[:limit], " ,"); i > 0 {
 		if cut := beforeOpen(line, i); cut > 0 {
@@ -633,7 +631,6 @@ func splitPoint(line string, limit int) int {
 	return limit
 }
 
-// beforeOpen moves cut back to the start of the tag or entity it would split.
 func beforeOpen(s string, cut int) int {
 	if i := strings.LastIndexByte(s[:cut], '<'); i >= 0 && !strings.Contains(s[i:cut], ">") {
 		cut = i

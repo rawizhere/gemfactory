@@ -38,7 +38,6 @@ export function safeLink(url) {
   return null;
 }
 
-// whileBusy disables btn and shows label until work is done.
 export async function whileBusy(btn, label, work) {
   const idle = btn.textContent;
   btn.disabled = true;
@@ -71,7 +70,6 @@ export function downloadBlob(filename, blob) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-// bindSelection wires row checkboxes: select-all, Shift-click ranges and onUpdate after every change.
 export function bindSelection(container, checkAll, onUpdate) {
   let lastIndex = -1;
   container.addEventListener('click', (e) => {
@@ -139,7 +137,6 @@ export function renderReleaseLinks(r) {
 
 let tableCaptionSeq = 0;
 
-// dataTable builds a captioned, scrollable table; a column is a title or a [title, class] pair.
 export function dataTable(caption, columns, rows, cls) {
   const id = `tbl-cap-${++tableCaptionSeq}`;
   const head = columns.map((column) => {
@@ -158,7 +155,6 @@ export function rowButton(label, attrs) {
   return el('button', { class: 'btn btn-row', type: 'button', ...attrs }, label);
 }
 
-// latestGet aborts the previous request for url, so a slow response never overwrites a newer one.
 export function latestGet(url) {
   let controller;
   return () => {

@@ -1,4 +1,3 @@
-// Minimal DOM for panel tests: only what static/js uses, built from the real index.html.
 import { readFileSync } from 'node:fs';
 
 const VOID = new Set(['meta', 'link', 'input', 'br', 'img', 'hr']);
@@ -10,7 +9,6 @@ class Node {
 
   addEventListener(type, fn) { (this.listeners[type] ||= []).push(fn); }
 
-  // fire runs the listeners here and up the tree, returning once async handlers settle.
   fire(type, props = {}) {
     const event = {
       type, target: this, defaultPrevented: false,
@@ -46,8 +44,8 @@ class Node {
   remove() {
     const p = this.parentNode;
     if (!p) return;
-    // Browsers fire blur when the focused element leaves the document.
     const focused = this.contains(document.activeElement) ? document.activeElement : null;
+    // Browsers fire blur when the focused element leaves the document.
     if (focused) focused.blur();
     p.childNodes = p.childNodes.filter((c) => c !== this);
     this.parentNode = null;
@@ -201,7 +199,6 @@ for (const name of ['hidden', 'disabled', 'open']) {
     set(v) { if (v) this.setAttribute(name, ''); else this.removeAttribute(name); },
   });
 }
-// Named form controls, as in form.content.
 for (const name of ['names', 'gender', 'content']) {
   Object.defineProperty(Element.prototype, name, { get() { return this.querySelector(`[name=${name}]`); } });
 }
@@ -227,7 +224,6 @@ export const calls = [];
 export const downloads = [];
 let routes = {};
 
-// serve sets the fake API: keys are "METHOD /path", values a body or a function returning {status, body}.
 export function serve(next) { routes = { ...routes, ...next }; }
 
 async function fakeFetch(url, { method, body }) {
@@ -271,7 +267,6 @@ export const $$ = (selector) => document.querySelectorAll(selector);
 
 export const button = (root, label) => root.querySelectorAll('button').find((b) => b.textContent === label);
 
-// answerDialog presses a button of the open confirm dialog and returns its question.
 export async function answerDialog(label) {
   const dialog = $('.confirm-dialog');
   if (!dialog) throw new Error('no confirm dialog is open');

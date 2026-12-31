@@ -280,10 +280,8 @@ func (s *Server) getStats(w http.ResponseWriter, r *http.Request) {
 	storageFormatted := "0 B"
 	storageFiles := 0
 	if s.Downloads != nil {
-		if b, files, err := s.Downloads.GetStorageUsage(); err == nil {
-			storageFormatted = format.Bytes(b)
-			storageFiles = files
-		}
+		b, files := s.Downloads.GetStorageUsage()
+		storageFormatted, storageFiles = format.Bytes(b), files
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{

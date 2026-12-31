@@ -364,7 +364,6 @@ func (s *Service) makeSegment(ctx context.Context, c *clipJob) (translation stri
 	return translation, os.Rename(final, c.path)
 }
 
-// clipResult captions a whole short with its title and first five hashtags.
 func clipResult(req ClipRequest, path, title string, tags []string) Result {
 	var caption string
 	if req.Shorts && req.Full() && !req.NoDesc {
@@ -417,7 +416,6 @@ func (s *Service) workbenchDir(videoID string) string {
 	return dir
 }
 
-// diskUsage sizes the files under path; unreadable entries are skipped and reported in err.
 func diskUsage(path string) (bytes int64, files int, err error) {
 	_ = filepath.Walk(path, func(_ string, info os.FileInfo, walkErr error) error {
 		if walkErr != nil {
@@ -431,10 +429,9 @@ func diskUsage(path string) (bytes int64, files int, err error) {
 	return bytes, files, err
 }
 
-func (s *Service) GetStorageUsage() (totalBytes int64, fileCount int, err error) {
-	// A missing directory or a file removed mid-walk must not fail the panel.
+func (s *Service) GetStorageUsage() (totalBytes int64, fileCount int) {
 	totalBytes, fileCount, _ = diskUsage(s.dataDir)
-	return totalBytes, fileCount, nil
+	return totalBytes, fileCount
 }
 
 func (s *Service) CleanStorage() (freedBytes int64, removedFiles int, err error) {

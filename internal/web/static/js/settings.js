@@ -182,7 +182,6 @@ function renderSectionFields(section, root) {
 async function loadStorageUsage() {
   const sizeEl = $('#storage-size');
   const filesEl = $('#storage-files');
-  // The palette can clean storage before the Downloads section has ever been rendered.
   if (!sizeEl || !filesEl) return;
   try {
     const res = await api('GET', '/api/downloads/storage');
@@ -346,7 +345,6 @@ function validateEdits() {
   for (const [key, raw] of state.edited.entries()) {
     if (raw === '') continue;
     const e = entryOf(key);
-    // The server reads a value with mask dots as unchanged, so saving it would silently do nothing.
     if (e.masked && raw.includes('•')) return `${key}: clear the field and enter the whole value`;
     if (e.min !== undefined || e.max !== undefined) {
       const n = Number(raw);

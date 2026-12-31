@@ -31,7 +31,6 @@ type apiCall struct {
 	body   map[string]any
 }
 
-// testClient talks to a fake Bot API; reply returns the response for the n-th call, "" meaning success.
 func testClient(t *testing.T, logger *slog.Logger, reply func(n int) string) (*Client, func() []apiCall) {
 	t.Helper()
 	var mu sync.Mutex
@@ -174,7 +173,6 @@ var (
 	entityRe = regexp.MustCompile(`&(amp|lt|gt|#34|#39);`)
 )
 
-// checkChunks asserts that every chunk is valid Telegram HTML and that no visible text is lost.
 func checkChunks(t *testing.T, text string, chunks []string) {
 	t.Helper()
 	visible := func(s string) string {

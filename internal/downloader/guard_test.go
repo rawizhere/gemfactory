@@ -20,7 +20,6 @@ func writeScript(t *testing.T, path, body string) {
 	require.NoError(t, os.WriteFile(path, []byte("#!/bin/sh\n"+body), 0755))
 }
 
-// fakeFFmpeg installs shell ffmpeg and ffprobe; the ffmpeg log holds one argument line per call.
 func fakeFFmpeg(t *testing.T, ffmpeg, ffprobe string) (log func() []string) {
 	t.Helper()
 	dir := t.TempDir()
@@ -306,16 +305,14 @@ func TestCleanupKeepsRunningAndRecentJobsInMemory(t *testing.T) {
 
 func TestStorageUsageAndCleanCountNestedFiles(t *testing.T) {
 	s := newTestService(t)
-	b, n, err := s.GetStorageUsage()
-	require.NoError(t, err)
+	b, n := s.GetStorageUsage()
 	require.Zero(t, b+int64(n))
 	require.NoError(t, os.MkdirAll(filepath.Join(s.dataDir, "v", "sub"), 0755))
 	require.NoError(t, os.WriteFile(filepath.Join(s.dataDir, "v", "sub", "a"), []byte("abc"), 0644))
 	require.NoError(t, os.WriteFile(filepath.Join(s.dataDir, "top"), []byte("de"), 0644))
-	b, n, err = s.GetStorageUsage()
-	require.NoError(t, err)
+	b, n = s.GetStorageUsage()
 	require.Equal(t, []int64{5, 2}, []int64{b, int64(n)})
-	b, n, err = s.CleanStorage()
+	b, n, err := s.CleanStorage()
 	require.NoError(t, err)
 	require.Equal(t, []int64{5, 2}, []int64{b, int64(n)})
 }

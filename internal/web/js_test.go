@@ -8,7 +8,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// The panel tests live outside static/ so they are not embedded in the binary.
 func TestPanelJS(t *testing.T) {
 	node, err := exec.LookPath("node")
 	if err != nil {

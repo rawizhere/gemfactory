@@ -58,6 +58,10 @@ type postManifest struct {
 	} `json:"items"`
 }
 
+func (m *postManifest) lacksSourceText() bool {
+	return m.TweetText == "" && m.Caption != ""
+}
+
 func isPostJob(req ClipRequest) bool {
 	return IsPostURL(req.URL) && !req.AudioOnly && req.Full()
 }
@@ -71,8 +75,7 @@ func (s *Service) producePost(ctx context.Context, j *job) (Result, error) {
 	id := tweetID(j.req.URL)
 	isTweet := id != ""
 	m, media := readPostManifest(manifestPath)
-	// A tweet manifest from before captions were translated has no tweet text, so it is fetched again.
-	if m != nil && (!isTweet || m.TweetText != "" || m.Caption == "") {
+	if m != nil && (!isTweet || !m.lacksSourceText()) {
 		s.logger.Info("post cache hit", slog.String("job", j.id))
 		s.update(j, func(st *JobState) { st.Title, st.Hashtags = m.Title, m.Tags })
 		return s.postResult(ctx, j, manifestPath, m, media), nil

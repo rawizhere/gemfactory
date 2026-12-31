@@ -18,7 +18,6 @@ import (
 	"gemfactory/internal/settings"
 )
 
-// A middleware that returns without ctx.Next silently kills the update, so every one must pass each update shape on.
 func TestEveryMiddlewarePassesEveryUpdateOn(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte(`{"ok":true,"result":true}`))

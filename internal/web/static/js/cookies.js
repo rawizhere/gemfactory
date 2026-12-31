@@ -81,7 +81,6 @@ export function initCookies() {
     } catch (err) {
       showMsg(msg, err.message, false);
     }
-    // Also after a failure: domains are stored one by one, so some may be saved already.
     await reloadCookies();
   });
 }

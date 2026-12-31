@@ -23,7 +23,6 @@ func FuzzFindDateInString(f *testing.F) {
 	})
 }
 
-// Every release from any post has a title, a link back and a clean title track.
 func FuzzParsePost(f *testing.F) {
 	f.Add("A – B (2026)", `<table><tr><td>Release Date</td><td>May 24, 2026</td></tr><tr><td>Title Track</td><td>“x”, “y”</td></tr></table>`)
 	f.Add("A Pre-release – B", `<div><div><div class="gspb_text">Release Date</div></div><div><span class="gspb_meta_value">May 1, 2026</span><div class="gspb_text">May 2, 2026:<br>Album Release</div></div></div>`)

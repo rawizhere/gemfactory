@@ -6,7 +6,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// Whatever a stored or env value is, a read yields a value the panel would accept, and reading it again keeps it.
 func FuzzResolvedValueIsValid(f *testing.F) {
 	for _, v := range []string{"", " 25 ", "3m", "1h2m", "YES", "off", "warp", "# comment\nagent", "-1", "999999999999999999999"} {
 		f.Add(v)

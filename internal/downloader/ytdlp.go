@@ -144,7 +144,6 @@ func updateToNightly(parent context.Context) {
 	}
 }
 
-// runURL is the only way a URL reaches yt-dlp: canonical and after "--", so it can never be read as an option.
 func (y *ytdlp) runURL(ctx context.Context, r ytdlpRun, url string) ([]byte, string, error) {
 	src, err := ParseMediaURL(url)
 	if err != nil {

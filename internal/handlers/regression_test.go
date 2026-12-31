@@ -105,7 +105,6 @@ func TestBusyParserIsReported(t *testing.T) {
 	require.Equal(t, []string{"The parser is already running. Try again when it finishes"}, api.sent())
 }
 
-// Job callbacks come from the worker and from a resubmitting goroutine; run with -race.
 func TestCardSurvivesConcurrentUpdates(t *testing.T) {
 	base, _ := newTestBase(t, memConfig{})
 	card := audioCard(NewClipHandlers(base, nil, nil), 7)

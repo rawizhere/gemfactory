@@ -26,7 +26,6 @@ type roundTrip func(*http.Request) (*http.Response, error)
 
 func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
-// stubHTTP answers every request of the shared client, so nothing reaches the network.
 func stubHTTP(t *testing.T, h func(*http.Request) (int, string)) {
 	t.Helper()
 	old := httpClient.Transport
@@ -127,7 +126,7 @@ func TestSubsBothTranslationsFailedMessage(t *testing.T) {
 	})
 	s, meta, r := subsFixture(t, "ru")
 	_, _, err := s.subs.forClip(context.Background(), meta, r)
-	require.ErrorIs(t, err, errRateLimited, "the log keeps YouTube's answer")
+	require.ErrorContains(t, err, errRateLimited.Error(), "the log keeps YouTube's answer")
 	require.Equal(t, errTranslation.Error(), userMessage(err))
 
 	ctx, cancel := context.WithCancel(context.Background())

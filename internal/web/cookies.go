@@ -16,7 +16,6 @@ var domainRe = regexp.MustCompile(`^[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?(\.[a-
 
 const netscapeHeader = "# Netscape HTTP Cookie File"
 
-// Auth and media domains whose cookies belong to another site; any other domain is its own bundle.
 var siteBundle = map[string]string{
 	"youtu.be":         "youtube.com",
 	"google.com":       "youtube.com",

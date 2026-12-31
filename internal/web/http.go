@@ -132,7 +132,6 @@ type staticAsset struct {
 
 type staticAssets map[string]staticAsset
 
-// loadAssets hashes the embedded files once; reading an embed.FS cannot fail.
 func loadAssets() staticAssets {
 	files := staticAssets{}
 	err := fs.WalkDir(staticFS, "static", func(p string, d fs.DirEntry, walkErr error) error {

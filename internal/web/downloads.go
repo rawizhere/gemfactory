@@ -11,11 +11,7 @@ func (s *Server) getStorageUsage(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"bytes": 0, "formatted": "0 B", "files": 0})
 		return
 	}
-	b, files, err := s.Downloads.GetStorageUsage()
-	if err != nil {
-		s.fail(w, err)
-		return
-	}
+	b, files := s.Downloads.GetStorageUsage()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"bytes":     b,
 		"formatted": format.Bytes(b),

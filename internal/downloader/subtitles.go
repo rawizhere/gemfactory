@@ -98,8 +98,7 @@ func (s *subtitles) translate(ctx context.Context, cfg translate.Config, title s
 		return "", ctx.Err()
 	}
 	if yerr != nil {
-		// userMessage shows the first known cause, so errTranslation must come before YouTube's.
-		return "", fmt.Errorf("%w: %w; youtube fallback: %w", errTranslation, err, yerr)
+		return "", fmt.Errorf("%w: %w; youtube fallback: %v", errTranslation, err, yerr)
 	}
 	return provider + "-fallback", nil
 }
@@ -213,7 +212,6 @@ func (s *subtitles) translateFile(ctx context.Context, cfg translate.Config, vtt
 	}
 	s.logger.Info("subtitles translated", slog.String("model", cfg.Model), slog.Int("lines", len(texts)), slog.String("target", track.TargetLang))
 
-	// Translate returns exactly one non-empty string per input line.
 	for i := range cues {
 		n := len(cues[i].lines)
 		cues[i].lines = []string{splitDialogueLines(strings.Join(translated[:n], "\n"))}
@@ -336,7 +334,6 @@ var (
 	sharedFileLocks [64]sync.Mutex
 )
 
-// fetchOnce lets one job at a time fill a cache file that other jobs for the video wait for.
 func fetchOnce(path string, fetch func() error) error {
 	lock := &sharedFileLocks[maphash.String(sharedFileSeed, path)%uint64(len(sharedFileLocks))]
 	lock.Lock()
