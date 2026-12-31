@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"log/slog"
 
@@ -620,16 +621,7 @@ func splitMessage(text string, limit int) []string {
 		if len(line) > limit {
 			flush()
 			for len(line) > limit {
-				cut := strings.LastIndexAny(line[:limit], " ,;")
-				if cut <= 0 {
-					cut = limit
-					for cut > 0 && line[cut]&0xC0 == 0x80 {
-						cut--
-					}
-					if cut == 0 {
-						cut = limit
-					}
-				}
+				cut := splitPoint(line, limit)
 				chunks = append(chunks, line[:cut])
 				line = strings.TrimLeft(line[cut:], " ")
 			}
@@ -650,6 +642,34 @@ func splitMessage(text string, limit int) []string {
 	flush()
 
 	return rebalanceHTMLTags(chunks)
+}
+
+// splitPoint picks where to cut a line longer than limit: at a space or comma if possible, never inside a tag or entity.
+func splitPoint(line string, limit int) int {
+	if i := strings.LastIndexAny(line[:limit], " ,"); i > 0 {
+		if cut := beforeOpen(line, i); cut > 0 {
+			return cut
+		}
+	}
+	end := limit
+	for end > 0 && !utf8.RuneStart(line[end]) {
+		end--
+	}
+	if cut := beforeOpen(line, end); cut > 0 {
+		return cut
+	}
+	return limit
+}
+
+// beforeOpen moves cut back to the start of the tag or entity it would split.
+func beforeOpen(s string, cut int) int {
+	if i := strings.LastIndexByte(s[:cut], '<'); i >= 0 && !strings.Contains(s[i:cut], ">") {
+		cut = i
+	}
+	if i := strings.LastIndexByte(s[:cut], '&'); i >= 0 && !strings.Contains(s[i:cut], ";") {
+		cut = i
+	}
+	return cut
 }
 
 // rebalanceHTMLTags closes tags still open at the end of each chunk and reopens
