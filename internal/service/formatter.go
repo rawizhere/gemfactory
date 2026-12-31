@@ -1,6 +1,7 @@
 package service
 
 import (
+	"cmp"
 	"fmt"
 	"gemfactory/internal/model"
 	"html"
@@ -70,7 +71,7 @@ func newReleaseLine(release *model.Release) ReleaseLine {
 		strings.Contains(strings.ToLower(release.AlbumName), "pre-release")
 
 	if isPre {
-		if title != "" && strings.Contains(strings.ToLower(title), "pre-release") {
+		if strings.Contains(strings.ToLower(title), "pre-release") {
 			mainEvent = title
 		} else {
 			mainEvent = "Pre-release"
@@ -79,10 +80,7 @@ func newReleaseLine(release *model.Release) ReleaseLine {
 			}
 		}
 	} else {
-		mainEvent = album
-		if mainEvent == "" {
-			mainEvent = title
-		}
+		mainEvent = cmp.Or(album, title)
 	}
 
 	lowEvent := strings.ToLower(mainEvent)

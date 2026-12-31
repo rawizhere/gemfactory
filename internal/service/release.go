@@ -106,11 +106,11 @@ func (s *ReleaseService) GetReleasesForMonth(ctx context.Context, month string, 
 		return ReleaseList{}, err
 	}
 
-	var gender string
+	var gender model.Gender
 	if femaleOnly {
-		gender = "female"
+		gender = model.GenderFemale
 	} else if maleOnly {
-		gender = "male"
+		gender = model.GenderMale
 	}
 
 	allReleases, err := s.repo.GetByDateRange(ctx, startDate, endDate)
@@ -120,7 +120,7 @@ func (s *ReleaseService) GetReleasesForMonth(ctx context.Context, month string, 
 
 	var releases []model.Release
 	for _, release := range allReleases {
-		if gender == "" || (release.Artist != nil && strings.ToLower(string(release.Artist.Gender)) == gender) {
+		if gender == "" || release.Artist != nil && release.Artist.Gender == gender {
 			releases = append(releases, release)
 		}
 	}
@@ -144,11 +144,8 @@ func (s *ReleaseService) upsert(ctx context.Context, release *model.Release, exi
 	dropPlaceholders(release)
 
 	titleLower := strings.ToLower(release.TitleTrack)
-	for _, generic := range genericTitles {
-		if strings.Contains(titleLower, generic) {
-			release.TitleTrack = ""
-			break
-		}
+	if slices.ContainsFunc(genericTitles, func(generic string) bool { return strings.Contains(titleLower, generic) }) {
+		release.TitleTrack = ""
 	}
 
 	release.MV = linkTo(CleanLink(release.MV), mvHosts)
