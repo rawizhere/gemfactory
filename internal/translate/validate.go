@@ -49,11 +49,12 @@ func linePassesTarget(srcLine, line, targetLang string) bool {
 	if contextOnlyCaption(body) || keptNameLine(srcLine, body) {
 		return true
 	}
-	if looksLikePassthrough(srcLine, body) && (targetLang != "ru" || !inTargetScript(body, targetLang)) {
+	lang, _, _ := strings.Cut(strings.ToLower(strings.TrimSpace(targetLang)), "-")
+	if looksLikePassthrough(srcLine, body) && (lang != "ru" || !inTargetScript(body, lang)) {
 		return false
 	}
 
-	return hasTargetScript(body, strings.ToLower(strings.TrimSpace(strings.SplitN(targetLang, "-", 2)[0])))
+	return hasTargetScript(body, lang)
 }
 
 func hasTargetScript(body, lang string) bool {

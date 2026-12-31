@@ -130,3 +130,8 @@ func FuzzParseJSONLines(f *testing.F) {
 		}
 	})
 }
+
+func TestRegionalRussianKeepsNames(t *testing.T) {
+	require.True(t, linePassesTarget("Hi, Wonyoung!", "Wonyoung, привет!", "ru-RU"))
+	require.False(t, linePassesTarget("Thank you so much", "Thank you so much", "ru-RU"))
+}
