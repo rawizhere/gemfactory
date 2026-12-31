@@ -34,6 +34,12 @@ func TestMigrationsReturnTheirConnection(t *testing.T) {
 	var path string
 	require.NoError(t, db.db.QueryRowContext(t.Context(), "SHOW search_path").Scan(&path))
 	require.NotContains(t, path, "gemfactory", "the pool must not reuse the migration session")
+
+	db.db.SetMaxOpenConns(1)
+	require.NoError(t, Migrate(t.Context(), db.db.DB, slog.New(slog.DiscardHandler)))
+	var lockTimeout string
+	require.NoError(t, db.db.QueryRowContext(t.Context(), "SHOW lock_timeout").Scan(&lockTimeout))
+	require.Equal(t, "0", lockTimeout, "the migration session settings stay out of the pool")
 }
 
 func TestConfigSetManyIsAtomic(t *testing.T) {

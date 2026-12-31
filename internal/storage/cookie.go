@@ -22,23 +22,14 @@ func (r *CookieRepository) GetByDomain(ctx context.Context, domain string) (*mod
 }
 
 func (r *CookieRepository) GetAll(ctx context.Context) ([]model.CookieSummary, error) {
-	var cookies []model.Cookie
+	summaries := []model.CookieSummary{}
 	err := r.db.NewSelect().
-		Model(&cookies).
+		Model((*model.Cookie)(nil)).
 		Column("cookie_id", "domain", "created_at", "updated_at").
 		Order("domain ASC").
-		Scan(ctx)
+		Scan(ctx, &summaries)
 	if err != nil {
 		return nil, fmt.Errorf("failed to query cookies: %w", err)
-	}
-	summaries := make([]model.CookieSummary, len(cookies))
-	for i, c := range cookies {
-		summaries[i] = model.CookieSummary{
-			CookieID:  c.CookieID,
-			Domain:    c.Domain,
-			CreatedAt: c.CreatedAt,
-			UpdatedAt: c.UpdatedAt,
-		}
 	}
 	return summaries, nil
 }

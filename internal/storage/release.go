@@ -32,20 +32,6 @@ func (r *ReleaseRepository) GetAll(ctx context.Context) ([]model.Release, error)
 	return releases, nil
 }
 
-func (r *ReleaseRepository) GetByArtistID(ctx context.Context, artistID int) ([]model.Release, error) {
-	var releases []model.Release
-	err := r.db.NewSelect().
-		Model(&releases).
-		Relation("Artist").
-		Where("release.artist_id = ? AND release.is_active = true", artistID).
-		Order("date ASC").
-		Scan(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("failed to query releases by artist ID: %w", err)
-	}
-	return releases, nil
-}
-
 const artistSearchLimit = 500
 
 var likeEscaper = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
@@ -120,14 +106,8 @@ func (r *ReleaseRepository) Update(ctx context.Context, release *model.Release) 
 }
 
 func (r *ReleaseRepository) Delete(ctx context.Context, id int) error {
-	_, err := r.db.NewDelete().
-		Model((*model.Release)(nil)).
-		Where("release_id = ?", id).
-		Exec(ctx)
-	if err != nil {
-		return fmt.Errorf("failed to delete release: %w", err)
-	}
-	return nil
+	_, err := r.DeleteByIDs(ctx, []int{id})
+	return err
 }
 
 func (r *ReleaseRepository) DeleteByIDs(ctx context.Context, ids []int) (int, error) {

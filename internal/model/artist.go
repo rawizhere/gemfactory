@@ -16,8 +16,6 @@ type Artist struct {
 	IsActive  bool      `bun:"is_active,notnull,default:true" json:"is_active"`
 	CreatedAt time.Time `bun:"created_at,notnull,default:current_timestamp" json:"created_at"`
 	UpdatedAt time.Time `bun:"updated_at,notnull,default:current_timestamp" json:"updated_at"`
-
-	Releases []Release `bun:"rel:has-many,join:artist_id=artist_id" json:"releases,omitempty"`
 }
 
 func (a *Artist) IsFemale() bool {

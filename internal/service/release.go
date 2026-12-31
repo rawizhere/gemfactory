@@ -106,11 +106,11 @@ func (s *ReleaseService) GetReleasesForMonth(ctx context.Context, month string, 
 		return ReleaseList{}, err
 	}
 
-	var gender string
+	var gender model.Gender
 	if femaleOnly {
-		gender = "female"
+		gender = model.GenderFemale
 	} else if maleOnly {
-		gender = "male"
+		gender = model.GenderMale
 	}
 
 	allReleases, err := s.repo.GetByDateRange(ctx, startDate, endDate)
@@ -120,7 +120,7 @@ func (s *ReleaseService) GetReleasesForMonth(ctx context.Context, month string, 
 
 	var releases []model.Release
 	for _, release := range allReleases {
-		if gender == "" || (release.Artist != nil && strings.ToLower(string(release.Artist.Gender)) == gender) {
+		if gender == "" || release.Artist != nil && release.Artist.Gender == gender {
 			releases = append(releases, release)
 		}
 	}
@@ -144,11 +144,8 @@ func (s *ReleaseService) upsert(ctx context.Context, release *model.Release, exi
 	dropPlaceholders(release)
 
 	titleLower := strings.ToLower(release.TitleTrack)
-	for _, generic := range genericTitles {
-		if strings.Contains(titleLower, generic) {
-			release.TitleTrack = ""
-			break
-		}
+	if slices.ContainsFunc(genericTitles, func(generic string) bool { return strings.Contains(titleLower, generic) }) {
+		release.TitleTrack = ""
 	}
 
 	release.MV = linkTo(CleanLink(release.MV), mvHosts)
@@ -238,7 +235,7 @@ func findExisting(existing []model.Release, release *model.Release) *model.Relea
 	for _, matchRule := range []func(r *model.Release) bool{
 		func(r *model.Release) bool { return r.SourceURL != "" && r.SourceURL == release.SourceURL },
 		func(r *model.Release) bool { return sameText(r.AlbumName, release.AlbumName) },
-		func(r *model.Release) bool { return sameText(r.Title, release.Title) },
+		func(r *model.Release) bool { return sameTitle(r, release) },
 		func(r *model.Release) bool { return r.TitleTrack == release.TitleTrack && sameSong(r) },
 		sameSong,
 		func(r *model.Release) bool { return isDuplicateOf(r, release) || isDuplicateOf(release, r) },
@@ -341,6 +338,7 @@ func (s *ReleaseService) parseReleases(ctx context.Context, releases iter.Seq2[s
 		existing[r.ArtistID] = append(existing[r.ArtistID], r)
 	}
 
+	seenPostDays := make(map[string]bool)
 	found, failed := 0, 0
 	var firstErr error
 	for scraped, err := range releases {
@@ -356,6 +354,12 @@ func (s *ReleaseService) parseReleases(ctx context.Context, releases iter.Seq2[s
 				slog.String("date", scraped.Date.Format(time.DateOnly)))
 			continue
 		}
+		// the table keeps one row per post and day, so a second event of that day would only rewrite it
+		postDay := fmt.Sprint(artist.ArtistID, scraped.Date.Format(time.DateOnly), scraped.SourceURL)
+		if seenPostDays[postDay] {
+			continue
+		}
+		seenPostDays[postDay] = scraped.SourceURL != ""
 
 		rows, ok, err := s.upsert(ctx, &model.Release{
 			ArtistID:      artist.ArtistID,
