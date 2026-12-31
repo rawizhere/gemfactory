@@ -159,10 +159,7 @@ func TrimVTTFile(inPath string, startMs, endMs float64, outPath string) (int, er
 	}
 	var kept []vttCue
 	for _, c := range parseVTT(data) {
-		if c.start >= endMs {
-			break
-		}
-		if c.end <= startMs {
+		if c.start >= endMs || c.end <= startMs {
 			continue
 		}
 		c.start, c.end = max(c.start-startMs, 0), c.end-startMs

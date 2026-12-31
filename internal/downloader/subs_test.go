@@ -301,3 +301,12 @@ func FuzzSubsNetscape(f *testing.F) {
 		}
 	})
 }
+
+func TestSubsTrimKeepsUnsortedCues(t *testing.T) {
+	in := writeTemp(t, "WEBVTT\n\n00:01:00.000 --> 00:01:01.000\nsign on screen\n\n00:00:01.000 --> 00:00:02.000\nspoken\n")
+	out := filepath.Join(t.TempDir(), "o.vtt")
+	n, err := TrimVTTFile(in, 0, 5000, out)
+	require.NoError(t, err)
+	require.Equal(t, 1, n)
+	require.Equal(t, []string{"spoken"}, vttTextLines(out))
+}
