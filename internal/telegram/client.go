@@ -192,12 +192,10 @@ func (c *Client) EditMessageReplyMarkup(ctx context.Context, chatID int64, messa
 	return err
 }
 
-func (c *Client) SendMessageRaw(ctx context.Context, chatID int64, text string, replyToMsgID ...int) (*telego.Message, error) {
+func (c *Client) SendMessageRaw(ctx context.Context, chatID int64, text string, replyToMsgID int) (*telego.Message, error) {
 	params := telegoutil.Message(telegoutil.ID(chatID), text).WithParseMode(telego.ModeHTML)
 	params.LinkPreviewOptions = &telego.LinkPreviewOptions{IsDisabled: true}
-	if len(replyToMsgID) > 0 && replyToMsgID[0] > 0 {
-		params.ReplyParameters = replyTo(replyToMsgID[0])
-	}
+	params.ReplyParameters = ReplyTo(replyToMsgID)
 	return c.bot.SendMessage(ctx, params)
 }
 
@@ -294,8 +292,8 @@ func generateVideoThumbnail(ctx context.Context, filePath string) string {
 	return ""
 }
 
-// replyTo builds ReplyParameters for a message id, or nil when there is nothing to reply to.
-func replyTo(id int) *telego.ReplyParameters {
+// ReplyTo builds ReplyParameters for a message id, or nil when there is nothing to reply to.
+func ReplyTo(id int) *telego.ReplyParameters {
 	if id <= 0 {
 		return nil
 	}
@@ -319,39 +317,18 @@ type progressFileReader struct {
 	onProgress UploadProgressCallback
 }
 
-func newProgressFileReader(f *os.File, total int64, onProgress UploadProgressCallback) *progressFileReader {
-	return &progressFileReader{
-		file:       f,
-		total:      total,
-		lastEmitAt: time.Now(),
-		onProgress: onProgress,
-	}
-}
-
 func (p *progressFileReader) Read(b []byte) (int, error) {
 	n, err := p.file.Read(b)
-	if n > 0 {
-		p.read += int64(n)
-		if p.onProgress != nil && p.total > 0 {
-			now := time.Now()
-			elapsed := now.Sub(p.lastEmitAt)
-			if elapsed >= 1500*time.Millisecond || p.read >= p.total {
-				pct := int(float64(p.read) / float64(p.total) * 100)
-				if pct > 100 {
-					pct = 100
-				}
-				bytesDiff := p.read - p.lastRead
-				var speedStr string
-				if elapsed.Seconds() > 0 && bytesDiff > 0 {
-					speedBps := float64(bytesDiff) / elapsed.Seconds()
-					speedStr = formatSpeed(speedBps)
-				}
-				sizeStr := format.Bytes(p.read) + " / " + format.Bytes(p.total)
-				p.lastEmitAt = now
-				p.lastRead = p.read
-				p.onProgress(pct, speedStr, sizeStr)
-			}
+	p.read += int64(n)
+	elapsed := time.Since(p.lastEmitAt)
+	if n > 0 && (elapsed >= 1500*time.Millisecond || p.read >= p.total) {
+		var speed string
+		if diff := p.read - p.lastRead; elapsed > 0 && diff > 0 {
+			speed = format.Bytes(int64(float64(diff)/elapsed.Seconds())) + "/s"
 		}
+		p.lastEmitAt = time.Now()
+		p.lastRead = p.read
+		p.onProgress(min(int(float64(p.read)/float64(p.total)*100), 100), speed, format.Bytes(p.read)+" / "+format.Bytes(p.total))
 	}
 	return n, err
 }
@@ -360,26 +337,22 @@ func (p *progressFileReader) Name() string {
 	return p.file.Name()
 }
 
-func formatSpeed(bytesPerSec float64) string {
-	return format.Bytes(int64(bytesPerSec)) + "/s"
-}
-
-// openUpload opens filePath for upload, wrapping it to report progress when onProgress is set.
-func openUpload(filePath string, onProgress UploadProgressCallback) (*os.File, telegoapi.NamedReader, error) {
+// openUpload opens filePath and reports progress if onProgress is set; done closes the file after the last report.
+func openUpload(filePath string, onProgress UploadProgressCallback) (reader telegoapi.NamedReader, done func(), err error) {
 	f, err := os.Open(filePath)
 	if err != nil {
 		return nil, nil, err
 	}
-	if stat, statErr := f.Stat(); statErr == nil && stat.Size() > 0 && onProgress != nil {
-		return f, newProgressFileReader(f, stat.Size(), onProgress), nil
+	stat, statErr := f.Stat()
+	if statErr != nil || stat.Size() == 0 || onProgress == nil {
+		return f, func() { _ = f.Close() }, nil
 	}
-	return f, f, nil
+	report, stop := asyncProgress(onProgress)
+	reader = &progressFileReader{file: f, total: stat.Size(), lastEmitAt: time.Now(), onProgress: report}
+	return reader, func() { _ = f.Close(); stop() }, nil
 }
 
 func asyncProgress(cb UploadProgressCallback) (UploadProgressCallback, func()) {
-	if cb == nil {
-		return nil, func() {}
-	}
 	type update struct {
 		pct            int
 		speed, sizeStr string
@@ -414,20 +387,18 @@ func asyncProgress(cb UploadProgressCallback) (UploadProgressCallback, func()) {
 }
 
 func (c *Client) SendVideoFile(ctx context.Context, chatID int64, filePath, caption string, onProgress UploadProgressCallback, replyToMsgID int) error {
-	cb, stopProgress := asyncProgress(onProgress)
-	defer stopProgress()
-	f, fileReader, err := openUpload(filePath, cb)
+	fileReader, done, err := openUpload(filePath, onProgress)
 	if err != nil {
 		return fmt.Errorf("open video file: %w", err)
 	}
-	defer func() { _ = f.Close() }()
+	defer done()
 
 	video := telegoutil.Video(telegoutil.ID(chatID), telegoutil.File(fileReader))
 	if caption != "" {
 		video = video.WithCaption(caption).WithParseMode(telego.ModeHTML)
 	}
 	video = video.WithSupportsStreaming()
-	video.ReplyParameters = replyTo(replyToMsgID)
+	video.ReplyParameters = ReplyTo(replyToMsgID)
 	if w, h, dur := probeDims(ctx, filePath); w > 0 && h > 0 {
 		video = video.WithWidth(w).WithHeight(h)
 		if dur > 0 {
@@ -535,7 +506,7 @@ func (c *Client) sendAlbumChunk(ctx context.Context, chatID int64, chunk []Album
 	}
 
 	group := telegoutil.MediaGroup(telegoutil.ID(chatID), media...)
-	group.ReplyParameters = replyTo(replyToMsgID)
+	group.ReplyParameters = ReplyTo(replyToMsgID)
 	if _, err := c.bot.SendMediaGroup(ctx, group); err != nil {
 		return c.sendErr("media group", chatID, fmt.Sprintf("%d items", len(chunk)), err)
 	}
@@ -553,7 +524,7 @@ func (c *Client) sendPhotoFile(ctx context.Context, chatID int64, filePath, capt
 	if caption != "" {
 		photo = photo.WithCaption(caption).WithParseMode(telego.ModeHTML)
 	}
-	photo.ReplyParameters = replyTo(replyToMsgID)
+	photo.ReplyParameters = ReplyTo(replyToMsgID)
 	if _, err := c.bot.SendPhoto(ctx, photo); err != nil {
 		return c.sendErr("photo", chatID, filePath, err)
 	}
@@ -561,19 +532,17 @@ func (c *Client) sendPhotoFile(ctx context.Context, chatID int64, filePath, capt
 }
 
 func (c *Client) SendAudioFile(ctx context.Context, chatID int64, filePath, caption string, onProgress UploadProgressCallback, replyToMsgID int) error {
-	cb, stopProgress := asyncProgress(onProgress)
-	defer stopProgress()
-	f, fileReader, err := openUpload(filePath, cb)
+	fileReader, done, err := openUpload(filePath, onProgress)
 	if err != nil {
 		return fmt.Errorf("open audio file: %w", err)
 	}
-	defer func() { _ = f.Close() }()
+	defer done()
 
 	audio := telegoutil.Audio(telegoutil.ID(chatID), telegoutil.File(fileReader))
 	if caption != "" {
 		audio = audio.WithCaption(caption).WithParseMode(telego.ModeHTML)
 	}
-	audio.ReplyParameters = replyTo(replyToMsgID)
+	audio.ReplyParameters = ReplyTo(replyToMsgID)
 
 	if _, err := c.bot.SendAudio(ctx, audio); err != nil {
 		return c.sendErr("audio", chatID, filePath, err)

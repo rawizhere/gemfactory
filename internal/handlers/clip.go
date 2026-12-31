@@ -77,7 +77,7 @@ func (h *ClipHandlers) DirectLink(ctx context.Context, message *telego.Message, 
 	}
 	chatID := message.Chat.ID
 	req := downloader.DirectRequest(rawURL, message.Text)
-	needsClipBuilder := req.CaptionLang == "" && h.boolSetting(ctx, settings.WidgetClipEnabled)
+	needsClipBuilder := req.CaptionLang == "" && h.Services.Settings.Bool(ctx, settings.WidgetClipEnabled)
 	if needsClipBuilder && h.sendClipWidget(ctx, chatID, req, message.MessageID) {
 		return
 	}
@@ -102,8 +102,8 @@ func (h *ClipHandlers) Help(ctx context.Context, message *telego.Message) {
 				"<code>/clip &lt;url&gt; &lt;start&gt; &lt;end&gt; [720p] [hq]</code>\n\n" +
 				"• Timecodes: <code>SS.ms</code>, <code>MM:SS</code>, <code>MM:SS.ms</code>, <code>HH:MM:SS</code>\n" +
 				"• <code>720p</code> — Limit quality to 720p (smaller file size)\n" +
-				"• <code>hq</code> — Quality up to 2K, max " + fmt.Sprintf("%.0f", h.maxSeconds(ctx, true)) + "s\n" +
-				"• Standard quality — Up to " + fmt.Sprintf("%.0f", h.maxSeconds(ctx, false)/60) + " minutes per clip\n" +
+				"• <code>hq</code> — Quality up to 2K, max " + fmt.Sprintf("%.0f", h.downloads.MaxSegmentDurationSeconds(ctx, true)) + "s\n" +
+				"• Standard quality — Up to " + fmt.Sprintf("%.0f", h.downloads.MaxSegmentDurationSeconds(ctx, false)/60) + " minutes per clip\n" +
 				"• An end beyond the video length means \"to the end\"\n" +
 				"• Direct links: Send YouTube Shorts, TikTok, Instagram or X posts directly without commands\n" +
 				"• X posts: Add <code>ru</code> or <code>en</code> after the link to translate the caption, e.g. <code>https://x.com/user/status/123 en</code>\n" +
@@ -137,10 +137,6 @@ func (h *ClipHandlers) Help(ctx context.Context, message *telego.Message) {
 	h.user.Help(ctx, message)
 }
 
-func (h *ClipHandlers) maxSeconds(ctx context.Context, hq bool) float64 {
-	return h.downloads.MaxSegmentDurationSeconds(ctx, hq)
-}
-
 func (h *ClipHandlers) handleClipCommand(ctx context.Context, message *telego.Message, mode downloader.Mode) {
 	if message.Chat.Type != "private" {
 		return
@@ -148,7 +144,7 @@ func (h *ClipHandlers) handleClipCommand(ctx context.Context, message *telego.Me
 	chatID := message.Chat.ID
 
 	args := strings.Fields(message.Text)[1:]
-	if len(args) == 1 && h.boolSetting(ctx, settings.WidgetClipEnabled) {
+	if len(args) == 1 && h.Services.Settings.Bool(ctx, settings.WidgetClipEnabled) {
 		if u := downloader.ExtractFirstURL(args[0]); u != "" && h.sendClipWidget(ctx, chatID, widgetPreset(u, mode), message.MessageID) {
 			return
 		}
@@ -215,15 +211,14 @@ type cardView struct {
 
 func (h *ClipHandlers) newCard(ctx context.Context, chatID int64, req downloader.ClipRequest, replyTo int) *clipCard {
 	c := &clipCard{h: h, chatID: chatID, replyTo: replyTo, statusID: -1, view: cardView{req: req}}
-	if h.boolSetting(ctx, settings.WidgetProgressEnabled) {
+	if h.Services.Settings.Bool(ctx, settings.WidgetProgressEnabled) {
 		c.lastRender = progressChatData(c.view)
 		params := &telego.SendWidgetParams{
 			ChatID:   telegoutil.ID(chatID),
 			HTML:     progressWidgetHTML,
 			ChatData: c.lastRender,
-		}
-		if replyTo > 0 {
-			params.ReplyParameters = &telego.ReplyParameters{MessageID: replyTo, AllowSendingWithoutReply: true}
+
+			ReplyParameters: telegram.ReplyTo(replyTo),
 		}
 		msg, err := h.TG.SendWidget(ctx, params)
 		if err == nil && msg != nil {
@@ -323,7 +318,7 @@ func (c *clipCard) Done(res downloader.Result) {
 		c.reply("Couldn't translate the caption, so it stays in the original language. Send the link again to retry.")
 	}
 	req := c.view.req
-	if c.statusID > 0 && (req.Shorts && req.Full() || c.h.boolSetting(ctx, settings.ClipDeleteStatus)) {
+	if c.statusID > 0 && (req.Shorts && req.Full() || c.h.Services.Settings.Bool(ctx, settings.ClipDeleteStatus)) {
 		_ = c.h.TG.DeleteMessage(ctx, c.chatID, c.statusID)
 		return
 	}
@@ -483,7 +478,7 @@ func renderStatusCard(v cardView) string {
 	}
 	switch stage := v.state.Stage; {
 	case v.done, percent > 0, stage == downloader.StageDownload, stage == downloader.StageReencode, stage == downloader.StageUpload:
-		fmt.Fprintf(&sb, "\n<code>%s</code> %d%%\n", progressBar(percent, 16), percent)
+		fmt.Fprintf(&sb, "\n<code>%s</code> %d%%\n", progressBar(percent), percent)
 	}
 
 	if !v.done {
@@ -492,20 +487,11 @@ func renderStatusCard(v cardView) string {
 	return strings.TrimRight(sb.String(), "\n")
 }
 
-func progressBar(percent, length int) string {
-	if percent < 0 {
-		percent = 0
-	}
-	if percent > 100 {
-		percent = 100
-	}
-	if length <= 0 {
-		length = 16
-	}
-	filled := percent * length / 100
-	empty := length - filled
-	return "[" + strings.Repeat("█", filled) + strings.Repeat("░", empty) + "]"
+func progressBar(percent int) string {
+	filled := min(max(percent, 0), 100) * 16 / 100
+	return "[" + strings.Repeat("█", filled) + strings.Repeat("░", 16-filled) + "]"
 }
+
 func formatMode(req downloader.ClipRequest) string {
 	is720 := req.Quality == "720p" || req.Quality == "720"
 	// withQuality builds "label (extra)" where extra lists the HQ or 720p marker.
@@ -543,10 +529,6 @@ func formatInterval(req downloader.ClipRequest) string {
 	return ""
 }
 
-func (h *ClipHandlers) boolSetting(ctx context.Context, key settings.Key) bool {
-	return h.Services.Settings.Bool(ctx, key)
-}
-
 func widgetPreset(rawURL string, mode downloader.Mode) downloader.ClipRequest {
 	req := downloader.ClipRequest{URL: rawURL, GIF: mode == downloader.ModeGIF, AudioOnly: mode == downloader.ModeAudio}
 	if mode == downloader.ModeSubs {
@@ -581,12 +563,8 @@ func (h *ClipHandlers) sendClipWidget(ctx context.Context, chatID int64, req dow
 		HTML:         strings.Replace(clipWidgetHTML, "</body>", presetScript(req)+"</body>", 1),
 		ChatData:     encodeClipWidgetData(req.URL, false),
 		AllowQueries: true,
-	}
-	if replyToMsgID > 0 {
-		params.ReplyParameters = &telego.ReplyParameters{
-			MessageID:                replyToMsgID,
-			AllowSendingWithoutReply: true,
-		}
+
+		ReplyParameters: telegram.ReplyTo(replyToMsgID),
 	}
 	msg, err := h.TG.SendWidget(ctx, params)
 	if err != nil || msg == nil {
@@ -638,16 +616,10 @@ func (h *ClipHandlers) claimWidget(chatID int64, messageID int, data string) (do
 
 // HandleWidgetQuery processes interactive clip builder submissions from private chat widgets.
 func (h *ClipHandlers) HandleWidgetQuery(ctx context.Context, q *telego.WidgetQuery) {
-	if q == nil {
-		return
-	}
 	answer := func(text string) {
-		if len(text) > maxWidgetDataBytes {
-			text = truncateUTF8(text, maxWidgetDataBytes)
-		}
 		if err := h.TG.AnswerWidgetQuery(ctx, &telego.AnswerWidgetQueryParams{
 			WidgetQueryID: q.ID,
-			Data:          text,
+			Data:          truncateUTF8(text, maxWidgetDataBytes),
 		}); err != nil {
 			h.Logger.Warn("failed to answer widget query", slog.Any("error", err))
 		}
