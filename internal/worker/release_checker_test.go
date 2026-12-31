@@ -135,6 +135,10 @@ func TestRunningParseKeepsTheHealthState(t *testing.T) {
 	w.checkReleases(t.Context())
 	require.True(t, w.alerted)
 	require.Len(t, s.sent, 1)
+
+	healthy := &fakeSender{}
+	newChecker(p, healthy, nil).checkReleases(t.Context())
+	require.Empty(t, healthy.sent, "a skipped check is not a failure")
 }
 
 func TestStartChecksAfterTheDelayAndThenOnEveryTick(t *testing.T) {

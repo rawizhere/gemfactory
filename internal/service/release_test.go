@@ -319,6 +319,8 @@ func TestFindExistingIgnoresEmptyTracks(t *testing.T) {
 	existing := []model.Release{{ReleaseID: 1, Title: "Album X", AlbumName: "Album X", Date: day, SourceURL: "https://x/1"}}
 	other := &model.Release{Title: "Other Y", AlbumName: "Other Y", Date: day, SourceURL: "https://x/2"}
 	require.Nil(t, findExisting(existing, other))
+	existing[0].SourceURL, other.SourceURL = "", ""
+	require.Nil(t, findExisting(existing, other), "two missing tracks are not the same song")
 }
 
 func TestParseReleasesRejectsParallelRun(t *testing.T) {
