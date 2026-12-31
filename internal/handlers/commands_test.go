@@ -3,6 +3,10 @@ package handlers
 import (
 	"context"
 	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -171,4 +175,31 @@ func TestGrokModelCallLeavesTheHandler(t *testing.T) {
 
 	work(context.Background())
 	require.Equal(t, 1, api.count("sendMessage"), "the apology goes out after the handler context has ended")
+}
+
+func TestGrokPromptEndsWithTodaysDate(t *testing.T) {
+	bodies := make(chan string, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		data, _ := io.ReadAll(r.Body)
+		bodies <- string(data)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"candidates": [{"content": {"parts": [{"text": "ok"}]}}]}`))
+	}))
+	defer srv.Close()
+	t.Setenv("GOOGLE_GEMINI_BASE_URL", srv.URL)
+
+	base, _ := newTestBase(t, memConfig{"GROK_ENABLED": "true", "GEMINI_API_KEY": "test", "GROK_PROMPT": "Сейчас 2019 год."})
+	base.Spawn = func(f func(context.Context)) bool { f(context.Background()); return true }
+	m := adminMessage("@grok")
+	m.ReplyToMessage = &telego.Message{MessageID: 3, Text: "claim"}
+	before := time.Now().In(base.Config.Location()).Format("02.01.2006")
+	NewGrokHandlers(base).Run(t.Context(), m, GrokFactCheck, "")
+	after := time.Now().In(base.Config.Location()).Format("02.01.2006")
+
+	require.Regexp(t, `Сейчас 2019 год\..*Сегодня (`+regexp.QuoteMeta(before)+`|`+regexp.QuoteMeta(after)+`)`, <-bodies)
+}
+
+func TestGrokDateUsesTheBotTimeZone(t *testing.T) {
+	moscow := time.FixedZone("MSK", 3*60*60)
+	require.Contains(t, withToday("p", time.Date(2026, 12, 31, 21, 30, 0, 0, time.UTC).In(moscow)), "Сегодня 01.01.2027")
 }
