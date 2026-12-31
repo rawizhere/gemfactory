@@ -135,3 +135,8 @@ func TestRegionalRussianKeepsNames(t *testing.T) {
 	require.True(t, linePassesTarget("Hi, Wonyoung!", "Wonyoung, привет!", "ru-RU"))
 	require.False(t, linePassesTarget("Thank you so much", "Thank you so much", "ru-RU"))
 }
+
+func TestSpeakerTagIsNotATimeOfDay(t *testing.T) {
+	require.Equal(t, []string{"Встретимся в 10:30", "KiiiKiii: Привет"},
+		preserveSpeakerTags([]string{"10:30에 만나", "KiiiKiii: 안녕"}, []string{"Встретимся в 10:30", "Привет"}))
+}

@@ -189,6 +189,6 @@ func preserveSpeakerTags(original, translated []string) []string {
 	return out
 }
 
-var speakerTagRe = regexp.MustCompile(`^(\[[^\]]+\]|\([^\)]+\)|[A-Za-z0-9_가-힣]+:)\s*`)
+var speakerTagRe = regexp.MustCompile(`^(\[[^\]]+\]|\([^\)]+\)|[0-9]*[A-Za-z_가-힣][A-Za-z0-9_가-힣]*:)\s*`)
 var bracketGroupRe = regexp.MustCompile(`\[[^]]*\]`)
 var interjectionRe = regexp.MustCompile(`^[-–—!?.\s]*[A-Za-z]{1,5}[-–—!?.\s]*$`)
