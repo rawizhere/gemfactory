@@ -253,3 +253,22 @@ test('an unreadable cookie record is not reported as valid', async () => {
   await cookies.loadCookies();
   assert.equal($('#cookies-table .badge').textContent, 'unknown');
 });
+
+test('adding artists sends unique names and reports the skipped ones', async () => {
+  serve({ 'POST /api/artists/batch': { added: 1, skipped: ['IVE'] } });
+  $('#artist-add textarea[name=names]').value = 'aespa, IVE\nAESPA';
+  $('#artist-add select[name=gender]').value = 'female';
+  await $('#artist-add').fire('submit');
+  assert.deepEqual(writes()[0].body, { names: ['aespa', 'IVE'], gender: 'female' });
+  assert.equal($('#artist-add .msg').textContent, 'Added: 1 · already existed: IVE');
+});
+
+test('JSON import posts the file and restores its button', async () => {
+  serve({ 'POST /api/artists/import-json': { added: 2, skipped: [] } });
+  const file = { text: async () => '{"female":["a","b"]}' };
+  await $('#artist-import-json-file').fire('change', { target: { files: [file] } });
+  assert.deepEqual(writes()[0].body, { female: ['a', 'b'] });
+  assert.deepEqual(toasts(), ['Imported 2 new artists (0 already existed).']);
+  assert.equal($('#artist-import-json').disabled, false);
+  assert.equal($('#artist-import-json').textContent, 'Import JSON');
+});

@@ -1,4 +1,4 @@
-import { $, el, tableWrap, api, bindRovingTabs, toast, confirmDialog } from './api.js';
+import { $, el, dataTable, latestGet, api, bindRovingTabs, toast, confirmDialog } from './api.js';
 import { render as renderTranslation } from './translation.js';
 
 const FIELD = (key, label, type, opts = {}) => ({ key, label, type, ...opts });
@@ -76,7 +76,7 @@ const state = {
   active: 'downloads',
 };
 
-let loadController = null;
+const fetchSettings = latestGet('/api/settings');
 let keyState = { get: () => false, set: () => {} };
 
 export function setKeyRejectedHandlers(get, set) {
@@ -106,31 +106,27 @@ function setEdit(key, value) {
 }
 
 function updateSaveBar() {
-  const bar = $('#settings-savebar');
-  const count = $('#dirty-count');
-  if (!bar || !count) return;
-  bar.classList.toggle('visible', isDirty());
-  count.textContent = `${state.edited.size} unsaved change${state.edited.size === 1 ? '' : 's'}`;
+  $('#settings-savebar').classList.toggle('visible', isDirty());
+  $('#dirty-count').textContent = `${state.edited.size} unsaved change${state.edited.size === 1 ? '' : 's'}`;
 }
 
 function srcBadge(key) {
-  const e = entryOf(key);
   if (state.edited.has(key)) return el('span', { class: 'src-badge' }, 'modified');
-  return el('span', { class: `src-badge src-${e.source}` }, e.source);
+  const { source } = entryOf(key);
+  return el('span', { class: `src-badge src-${source}` }, source);
 }
 
 function syncAriaInvalid(node) {
-  if (!node.matches?.('input, select, textarea')) return;
-  const invalid = node.matches(':user-invalid') || !node.validity.valid;
-  node.setAttribute('aria-invalid', invalid && node.matches(':user-invalid') ? 'true' : 'false');
+  node.setAttribute('aria-invalid', String(node.matches(':user-invalid')));
 }
 
 function buildEditor(f) {
   const e = entryOf(f.key);
   const current = effectiveValue(f.key);
+  const id = `fld-${f.key}`;
 
   if (f.type === 'bool') {
-    const cb = el('input', { type: 'checkbox', id: `fld-${f.key}` });
+    const cb = el('input', { type: 'checkbox', id });
     cb.checked = String(current) === 'true';
     cb.addEventListener('change', () => setEdit(f.key, cb.checked ? 'true' : 'false'));
     return cb;
@@ -138,19 +134,12 @@ function buildEditor(f) {
 
   let node;
   if (f.type === 'select') {
-    node = el('select', { id: `fld-${f.key}` });
-    new Set([...(e.options || []), current]).forEach((val) => {
-      node.appendChild(el('option', { value: val }, f.labels?.[val] || val));
-    });
+    const options = Array.from(new Set([...(e.options || []), current]));
+    node = el('select', { id }, options.map((val) => el('option', { value: val }, f.labels?.[val] || val)));
     node.value = current;
     node.addEventListener('change', () => setEdit(f.key, node.value));
   } else {
-    node = el('input', {
-      type: f.type,
-      id: `fld-${f.key}`,
-      class: f.mono ? 'input-mono' : null,
-      'aria-invalid': 'false',
-    });
+    node = el('input', { type: f.type, id, class: f.mono ? 'input-mono' : null, 'aria-invalid': 'false' });
     if (e.min !== undefined) node.min = String(e.min);
     if (e.max !== undefined) node.max = String(e.max);
     if (f.placeholder) node.placeholder = f.placeholder;
@@ -170,42 +159,20 @@ function buildEditor(f) {
 }
 
 function fieldRow(f) {
-  const tr = el('tr');
-
-  const tdLabel = el('td', { class: 'fld-label' });
-  const labelWrap = el('div', { class: 'fld-label-row' });
-  labelWrap.appendChild(el('label', { for: `fld-${f.key}` }, f.label));
-  labelWrap.appendChild(srcBadge(f.key));
-  tdLabel.appendChild(labelWrap);
-  tr.appendChild(tdLabel);
-
-  const tdEdit = el('td', { class: 'fld-edit' });
-  tdEdit.appendChild(buildEditor(f));
-  tr.appendChild(tdEdit);
-
-  tr.appendChild(el('td', { class: 'fld-hint' }, f.hint || ''));
-  return tr;
-}
-
-function fieldsTable(rows, title) {
-  const table = el('table', { class: 'fields-table' });
-  const headRow = el('tr');
-  ['Setting', 'Value', 'Description'].forEach((t) => headRow.appendChild(el('th', { scope: 'col' }, t)));
-  const thead = el('thead');
-  thead.appendChild(headRow);
-  table.appendChild(thead);
-  const tbody = el('tbody');
-  rows.forEach((r) => tbody.appendChild(r));
-  table.appendChild(tbody);
-  return tableWrap(table, `${title} settings`);
+  return el('tr', null, [
+    el('td', { class: 'fld-label' }, [
+      el('div', { class: 'fld-label-row' }, [el('label', { for: `fld-${f.key}` }, f.label), srcBadge(f.key)]),
+    ]),
+    el('td', { class: 'fld-edit' }, [buildEditor(f)]),
+    el('td', { class: 'fld-hint' }, f.hint || ''),
+  ]);
 }
 
 function renderSectionFields(section, root) {
   const short = section.fields.filter((f) => f.type !== 'textarea');
   if (short.length) {
-    const card = el('div', { class: 'settings-card' });
-    card.appendChild(fieldsTable(short.map((f) => fieldRow(f)), section.title));
-    root.appendChild(card);
+    const table = dataTable(`${section.title} settings`, ['Setting', 'Value', 'Description'], short.map(fieldRow), 'fields-table');
+    root.appendChild(el('div', { class: 'settings-card' }, [table]));
   }
   section.fields
     .filter((f) => f.type === 'textarea')
@@ -215,6 +182,7 @@ function renderSectionFields(section, root) {
 async function loadStorageUsage() {
   const sizeEl = $('#storage-size');
   const filesEl = $('#storage-files');
+  // The palette can clean storage before the Downloads section has ever been rendered.
   if (!sizeEl || !filesEl) return;
   try {
     const res = await api('GET', '/api/downloads/storage');
@@ -238,49 +206,26 @@ export async function triggerCleanStorage() {
 }
 
 function renderStorageCard(root) {
-  const card = el('div', { class: 'settings-card' });
-  const row = el('div', { class: 'settings-row' });
-  const info = el('div', { class: 'storage-info' });
-  info.appendChild(el('span', { class: 'storage-label' }, 'Downloads Folder: '));
-  info.appendChild(el('strong', { id: 'storage-size' }, '…'));
-  info.appendChild(el('span', { class: 'hint hint-inline', id: 'storage-files' }, ''));
   const btn = el('button', { class: 'btn btn-danger btn-sm', type: 'button', id: 'clean-storage-btn' }, 'Clean Downloads');
   btn.addEventListener('click', triggerCleanStorage);
-  row.appendChild(info);
-  row.appendChild(btn);
-  card.appendChild(row);
-  root.appendChild(card);
+  const info = el('div', { class: 'storage-info' }, [
+    el('span', { class: 'storage-label' }, 'Downloads Folder: '),
+    el('strong', { id: 'storage-size' }, '…'),
+    el('span', { class: 'hint hint-inline', id: 'storage-files' }, ''),
+  ]);
+  root.appendChild(el('div', { class: 'settings-card' }, [el('div', { class: 'settings-row' }, [info, btn])]));
   loadStorageUsage();
 }
 
 function renderSystemSection(root) {
-  const table = el('table');
-  const headRow = el('tr');
-  ['Key', 'Value'].forEach((t) => headRow.appendChild(el('th', { scope: 'col' }, t)));
-  const thead = el('thead');
-  thead.appendChild(headRow);
-  table.appendChild(thead);
-
-  const tbody = el('tbody');
-  state.system.forEach((row) => {
-    const tr = el('tr');
-    const k = el('td');
-    k.appendChild(el('code', { class: 'mono' }, row.key));
-    tr.appendChild(k);
-    tr.appendChild(el('td', null, row.value || '—'));
-    tbody.appendChild(tr);
-  });
-  table.appendChild(tbody);
-  root.appendChild(tableWrap(table, 'System configuration'));
+  const rows = state.system.map((row) => el('tr', null, [
+    el('td', null, [el('code', { class: 'mono' }, row.key)]),
+    el('td', null, row.value || '—'),
+  ]));
+  root.appendChild(el('div', { class: 'settings-card' }, [dataTable('System configuration', ['Key', 'Value'], rows)]));
 }
 
 function renderTextEditor(root, { key, title, desc, mono = false, collapsed = false }) {
-  const details = el('details', { class: 'pipeline-prompt-details' });
-  details.open = !collapsed;
-  const summary = el('summary', { class: 'pipeline-prompt-summary' });
-  summary.appendChild(el('span', null, title));
-  summary.appendChild(srcBadge(key));
-
   const area = el('textarea', {
     id: `fld-${key}`,
     class: `text-editor${mono ? ' mono' : ''}`,
@@ -298,12 +243,15 @@ function renderTextEditor(root, { key, title, desc, mono = false, collapsed = fa
     setEdit(key, area.value);
   });
 
-  const body = el('div', { class: 'pipeline-prompt-body' });
-  if (desc) body.appendChild(el('div', { class: 'pipeline-section-desc' }, desc));
-  body.appendChild(area);
-  body.appendChild(el('div', { class: 'text-editor-actions' }, resetBtn));
-  details.appendChild(summary);
-  details.appendChild(body);
+  const details = el('details', { class: 'pipeline-prompt-details' }, [
+    el('summary', { class: 'pipeline-prompt-summary' }, [el('span', null, title), srcBadge(key)]),
+    el('div', { class: 'pipeline-prompt-body' }, [
+      desc && el('div', { class: 'pipeline-section-desc' }, desc),
+      area,
+      el('div', { class: 'text-editor-actions' }, resetBtn),
+    ]),
+  ]);
+  details.open = !collapsed;
   root.appendChild(details);
 }
 
@@ -322,36 +270,29 @@ function translationCtx() {
   };
 }
 
+const GROK_PROMPTS = [
+  ['GROK_PROMPT', 'Factcheck Prompt', 'Instructions for "@grok это правда".'],
+  ['GROK_RETELL_PROMPT', 'Retell Prompt', 'Instructions for "@grok перескажи".'],
+  ['GROK_OPINION_PROMPT', 'Opinion Prompt', 'Instructions for "@grok мнение".'],
+];
+
 function renderSectionBody(sectionId) {
   const body = $('#settings-body');
-  if (!body) return;
   body.textContent = '';
 
   const section = SECTIONS.find((s) => s.id === sectionId) || SECTIONS[0];
   body.setAttribute('aria-labelledby', `subtab-${section.id}`);
 
-  switch (section.extra) {
-    case 'storage':
-      renderStorageCard(body);
-      renderSectionFields(section, body);
-      break;
-    case 'grok':
-      renderSectionFields(section, body);
-      renderTextEditor(body, { key: 'GROK_PROMPT', title: 'Factcheck Prompt', desc: 'Instructions for "@grok это правда".', collapsed: true });
-      renderTextEditor(body, { key: 'GROK_RETELL_PROMPT', title: 'Retell Prompt', desc: 'Instructions for "@grok перескажи".', collapsed: true });
-      renderTextEditor(body, { key: 'GROK_OPINION_PROMPT', title: 'Opinion Prompt', desc: 'Instructions for "@grok мнение".', collapsed: true });
-      break;
-    case 'translation':
-      renderTranslation(body, translationCtx());
-      break;
-    case 'system': {
-      const card = el('div', { class: 'settings-card' });
-      renderSystemSection(card);
-      body.appendChild(card);
-      break;
+  if (section.extra === 'translation') {
+    renderTranslation(body, translationCtx());
+  } else if (section.extra === 'system') {
+    renderSystemSection(body);
+  } else {
+    if (section.extra === 'storage') renderStorageCard(body);
+    renderSectionFields(section, body);
+    if (section.extra === 'grok') {
+      GROK_PROMPTS.forEach(([key, title, desc]) => renderTextEditor(body, { key, title, desc, collapsed: true }));
     }
-    default:
-      renderSectionFields(section, body);
   }
 }
 
@@ -364,7 +305,6 @@ function selectSubtab(id, moveFocus = false) {
 
 function renderSubtabs() {
   const host = $('#settings-subtabs');
-  if (!host) return;
   host.textContent = '';
   SECTIONS.forEach((s) => {
     const active = s.id === state.active;
@@ -384,20 +324,14 @@ function renderSubtabs() {
 }
 
 export async function loadConfig() {
-  loadController?.abort();
-  const controller = new AbortController();
-  loadController = controller;
   try {
-    const data = await api('GET', '/api/settings', undefined, { signal: controller.signal });
+    const data = await fetchSettings();
     state.entries = new Map(data.settings.map((e) => [e.key, e]));
     state.system = data.system || [];
     for (const [k, v] of state.edited.entries()) {
       if (String(v) === String(entryOf(k).value ?? '')) {
         state.edited.delete(k);
       }
-    }
-    if (!SECTIONS.some((s) => s.id === state.active)) {
-      state.active = 'downloads';
     }
     updateSaveBar();
     renderSubtabs();
@@ -425,7 +359,7 @@ function validateEdits() {
       }
     }
     const input = $(`#fld-${key}`);
-    if (input && typeof input.checkValidity === 'function' && !input.checkValidity()) {
+    if (input && !input.checkValidity()) {
       input.setAttribute('aria-invalid', 'true');
       input.focus();
       return `${key}: ${input.validationMessage || 'invalid value'}`;
@@ -441,10 +375,8 @@ async function saveChanges() {
     toast(errMsg, 'error');
     return;
   }
-  const payload = {};
-  state.edited.forEach((v, k) => { payload[k] = v; });
   try {
-    await api('POST', '/api/settings', payload);
+    await api('POST', '/api/settings', Object.fromEntries(state.edited));
     toast('Settings saved', 'success');
     state.edited.clear();
     await loadConfig();
@@ -460,8 +392,8 @@ export function openSection(id) {
 export function initSettings() {
   bindRovingTabs($('#settings-subtabs'), (tab) => selectSubtab(tab.dataset.section, true));
 
-  $('#settings-save-btn')?.addEventListener('click', saveChanges);
-  $('#settings-revert-btn')?.addEventListener('click', () => {
+  $('#settings-save-btn').addEventListener('click', saveChanges);
+  $('#settings-revert-btn').addEventListener('click', () => {
     state.edited.clear();
     updateSaveBar();
     renderSectionBody(state.active);

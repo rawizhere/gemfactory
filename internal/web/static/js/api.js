@@ -38,6 +38,19 @@ export function safeLink(url) {
   return null;
 }
 
+// whileBusy disables btn and shows label until work is done.
+export async function whileBusy(btn, label, work) {
+  const idle = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = label;
+  try {
+    await work();
+  } finally {
+    btn.disabled = false;
+    btn.textContent = idle;
+  }
+}
+
 export function debounce(fn, ms = 150) {
   let timer;
   return (...args) => {
@@ -58,7 +71,8 @@ export function downloadBlob(filename, blob) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-export function bindRangeSelect(container, onUpdate) {
+// bindSelection wires row checkboxes: select-all, Shift-click ranges and onUpdate after every change.
+export function bindSelection(container, checkAll, onUpdate) {
   let lastIndex = -1;
   container.addEventListener('click', (e) => {
     const chk = e.target.closest('input[type="checkbox"][data-index]');
@@ -73,9 +87,24 @@ export function bindRangeSelect(container, onUpdate) {
       });
     }
     lastIndex = idx;
-    onUpdate?.();
+    onUpdate();
   });
-  return { reset() { lastIndex = -1; } };
+  container.addEventListener('change', (e) => {
+    if (e.target.type === 'checkbox') onUpdate();
+  });
+  checkAll.addEventListener('change', () => {
+    container.querySelectorAll('input[type="checkbox"]').forEach((c) => {
+      c.checked = checkAll.checked;
+    });
+    onUpdate();
+  });
+  return {
+    checked: () => Array.from(container.querySelectorAll('input[type="checkbox"]:checked')),
+    reset() {
+      checkAll.checked = false;
+      lastIndex = -1;
+    },
+  };
 }
 
 // bindRovingTabs moves focus between the tabs of tablist with the arrow, Home and End keys and calls onSelect with the new tab.
@@ -110,17 +139,33 @@ export function renderReleaseLinks(r) {
 
 let tableCaptionSeq = 0;
 
-export function tableWrap(table, captionText) {
-  const wrap = el('div', { class: 'tablewrap', tabindex: '0', role: 'region' });
-  if (captionText) {
-    const capId = `tbl-cap-${++tableCaptionSeq}`;
-    table.prepend(el('caption', { id: capId, class: 'visually-hidden' }, captionText));
-    wrap.setAttribute('aria-labelledby', capId);
-  } else {
-    wrap.setAttribute('aria-label', 'Data table');
-  }
-  wrap.appendChild(table);
-  return wrap;
+// dataTable builds a captioned, scrollable table; a column is a title or a [title, class] pair.
+export function dataTable(caption, columns, rows, cls) {
+  const id = `tbl-cap-${++tableCaptionSeq}`;
+  const head = columns.map((column) => {
+    const [title, thClass] = [].concat(column);
+    return el('th', { scope: title ? 'col' : null, class: thClass }, title);
+  });
+  const table = el('table', { class: cls }, [
+    el('caption', { id, class: 'visually-hidden' }, caption),
+    el('thead', null, [el('tr', null, head)]),
+    el('tbody', null, rows),
+  ]);
+  return el('div', { class: 'tablewrap', tabindex: '0', role: 'region', 'aria-labelledby': id }, table);
+}
+
+export function rowButton(label, attrs) {
+  return el('button', { class: 'btn btn-row', type: 'button', ...attrs }, label);
+}
+
+// latestGet aborts the previous request for url, so a slow response never overwrites a newer one.
+export function latestGet(url) {
+  let controller;
+  return () => {
+    controller?.abort();
+    controller = new AbortController();
+    return api('GET', url, undefined, { signal: controller.signal });
+  };
 }
 
 export async function api(method, url, body, opts = {}) {

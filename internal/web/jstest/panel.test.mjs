@@ -6,7 +6,6 @@ install();
 const api = await import('../static/js/api.js');
 const app = await import('../static/js/app.js');
 const settings = await import('../static/js/settings.js');
-const palette = await import('../static/js/palette.js');
 
 const entry = (key, value, extra = {}) => ({ key, value, source: 'default', masked: false, default: '', ...extra });
 const entries = [
@@ -62,7 +61,7 @@ test('tabs keep one selected, visible panel and move with the arrow keys', async
 
 test('the palette ignores the Enter that commits IME text', async () => {
   app.switchTab('schedule');
-  palette.openPalette();
+  await $('#open-palette').click();
   $('#palette-input').value = 'releases';
   await $('#palette-input').fire('input');
   await key($('#palette-input'), 'Enter', { isComposing: true });
@@ -76,7 +75,7 @@ test('the palette ignores the Enter that commits IME text', async () => {
 test('the palette scraper action opens the collapsed scraper form', async () => {
   app.switchTab('schedule');
   assert.equal($('.parser-card').open, false);
-  palette.openPalette();
+  await $('#open-palette').click();
   await $$('.palette-item').find((i) => i.textContent.includes('Run Web Scraper')).click();
   assert.equal($('.parser-card').open, true);
   assert.equal(document.activeElement, $('#parse-month'));
