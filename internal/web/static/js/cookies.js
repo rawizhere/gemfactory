@@ -129,6 +129,9 @@ export function initCookies() {
       onCookiesChangedCallback?.();
     } catch (err) {
       showMsg(msg, err.message, false);
+      // Domains are stored one by one, so some may be saved already.
+      await loadCookies();
+      onCookiesChangedCallback?.();
     }
   });
 }

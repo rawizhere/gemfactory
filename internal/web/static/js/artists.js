@@ -380,6 +380,8 @@ export function initArtists() {
       onArtistsChangedCallback?.();
     } catch (err) {
       toast(`Failed to update status: ${err.message}`, 'error');
+      await loadArtists();
+      onArtistsChangedCallback?.();
     } finally {
       toggleActiveBtn.disabled = false;
     }
@@ -461,6 +463,7 @@ export function initArtists() {
     } catch (err) {
       toast(`Bulk delete failed: ${err.message}`, 'error');
       await loadArtists();
+      onArtistsChangedCallback?.({ reloadReleases: true });
     }
   });
 }
