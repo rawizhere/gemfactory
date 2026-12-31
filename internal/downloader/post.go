@@ -68,9 +68,11 @@ func (s *Service) producePost(ctx context.Context, j *job) (Result, error) {
 
 	dir := s.workbenchDir(j.videoID)
 	manifestPath := filepath.Join(dir, j.videoID+"_post.json")
-	isTweet := tweetID(j.req.URL) != ""
+	id := tweetID(j.req.URL)
+	isTweet := id != ""
 	m, media := readPostManifest(manifestPath)
-	if m != nil && (!isTweet || !m.predatesTweetText()) {
+	// A tweet manifest from before captions were translated has no tweet text, so it is fetched again.
+	if m != nil && (!isTweet || m.TweetText != "" || m.Caption == "") {
 		s.logger.Info("post cache hit", slog.String("job", j.id))
 		s.update(j, func(st *JobState) { st.Title, st.Hashtags = m.Title, m.Tags })
 		return s.postResult(ctx, j, manifestPath, m, media), nil
@@ -83,7 +85,12 @@ func (s *Service) producePost(ctx context.Context, j *job) (Result, error) {
 		defer cleanup()
 	}
 
-	src, err := s.fetchPostSource(ctx, j.req.URL, cookieFile)
+	var src *postSource
+	if isTweet {
+		src, err = s.fetchTweet(ctx, id, j.req.URL, cookieFile)
+	} else {
+		src, err = s.fetchInstagramPost(ctx, j.req.URL, cookieFile)
+	}
 	if err != nil {
 		return Result{}, fmt.Errorf("post lookup failed: %w", err)
 	}
@@ -244,21 +251,10 @@ func newPostManifest(title string, tags []string, caption string, media []PostMe
 	return m
 }
 
-func (m *postManifest) predatesTweetText() bool {
-	return m.TweetText == "" && m.Caption != ""
-}
-
 func (m *postManifest) save(p string) {
 	if data, err := json.Marshal(m); err == nil {
 		_ = os.WriteFile(p, data, 0644)
 	}
-}
-
-func (s *Service) fetchPostSource(ctx context.Context, rawURL, cookieFile string) (*postSource, error) {
-	if id := tweetID(rawURL); id != "" {
-		return s.fetchTweet(ctx, id, rawURL, cookieFile)
-	}
-	return s.fetchInstagramPost(ctx, rawURL, cookieFile)
 }
 
 // tweet is the part of X's GraphQL post object that the bot uses.
