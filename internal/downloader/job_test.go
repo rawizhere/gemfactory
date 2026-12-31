@@ -158,16 +158,15 @@ func TestSlowChatDelaysOnlyItself(t *testing.T) {
 }
 
 func TestCDNFallbackAsksYouTubeAgainWhenTheSavedInfoFails(t *testing.T) {
-	saved := filepath.Join(t.TempDir(), "x.info.json")
-	require.NoError(t, os.WriteFile(saved, []byte(`{"url": "https://example.com/v"}`), 0644))
+	saved := []byte(`{"url": "https://example.com/v"}`)
 	f := &fakeYTDLP{fail: errors.New("no info")}
 	s := newFakeService(t, f)
 
-	err := s.ytdlp.downloadWithFallbackCDN(context.Background(), dlOpts{req: ClipRequest{URL: shortURL}, infoPath: saved}, errVideoServerDown)
+	err := s.ytdlp.downloadWithFallbackCDN(context.Background(), dlOpts{req: ClipRequest{URL: shortURL}, info: saved}, errVideoServerDown)
 	require.ErrorIs(t, err, errVideoServerDown)
 	require.Equal(t, 1, f.count("-J"))
 
-	require.Error(t, s.ytdlp.downloadFallbackFirst(context.Background(), dlOpts{req: ClipRequest{URL: shortURL}, out: filepath.Join(t.TempDir(), "x.mp4"), infoPath: saved}))
+	require.Error(t, s.ytdlp.downloadFallbackFirst(context.Background(), dlOpts{req: ClipRequest{URL: shortURL}, out: filepath.Join(t.TempDir(), "x.mp4"), info: saved}))
 	require.Equal(t, 2, f.count("-J"))
 }
 

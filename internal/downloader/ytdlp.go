@@ -230,7 +230,6 @@ type dlOpts struct {
 	out, cookie    string
 	startMs, endMs float64
 	vertical       bool
-	infoPath       string
 	onProgress     func(ProgressUpdate)
 
 	otherClients bool
@@ -249,7 +248,7 @@ func (y *ytdlp) download(ctx context.Context, o dlOpts) error {
 	if errors.Is(err, errIncompleteStream) {
 		y.logger.Warn("incomplete stream detected, retrying with fallback fetch strategy", slog.String("url", o.req.URL), slog.Any("error", err))
 		_ = os.Remove(o.out)
-		o.otherClients, o.infoPath, o.info = true, "", nil
+		o.otherClients, o.info = true, nil
 		err = y.downloadViaCDN(ctx, o)
 	}
 	return err
