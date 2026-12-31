@@ -406,3 +406,16 @@ func TestSubsParseNetscapeRejectsBadRows(t *testing.T) {
 	require.Equal(t, "ok", got[0].Name)
 	require.Equal(t, "a.com", got[0].Domain)
 }
+
+func TestSubsDisplayTitleSources(t *testing.T) {
+	require.Empty(t, DisplayTitle(nil))
+	for want, m := range map[string]SourceMeta{
+		"full title here": {Title: "full ti…", Description: " full title here \nmore"},
+		"only desc":       {Description: "only desc\nmore"},
+		"own title":       {Title: " own title ", Description: "something else"},
+		"...":             {Title: "...", Description: "not a prefix"},
+		"alt":             {Title: "own", AltTitle: " alt "},
+	} {
+		require.Equal(t, want, DisplayTitle(&m))
+	}
+}
