@@ -131,6 +131,19 @@ test('settings save posts only changed keys and rejects out-of-range numbers', a
   assert.equal($('#settings-savebar').classList.contains('visible'), false);
 });
 
+test('typing into a masked key is refused instead of being dropped', async () => {
+  serve({ 'POST /api/settings': {} });
+  await openSection('translation');
+  $('#fld-GEMINI_API_KEY').value = 'AIza••••••••wxyzNEW';
+  await $('#fld-GEMINI_API_KEY').fire('input');
+  calls.length = 0;
+  await $('#settings-save-btn').click();
+  await settle();
+  assert.deepEqual(calls.filter((c) => c.method === 'POST'), []);
+  assert.ok($('#settings-savebar').classList.contains('visible'));
+  button($('#settings-savebar'), 'Revert').click();
+});
+
 test('toasts are a mounted live region, dismissable and paused while focused', () => {
   const host = $('.toast-host');
   assert.equal(host.getAttribute('aria-live'), 'polite');
