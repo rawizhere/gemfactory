@@ -96,6 +96,11 @@ func TestUserMessage(t *testing.T) {
 			want: "YouTube rate limit reached. Please try again later.",
 		},
 		{
+			name: "subtitles not served",
+			raw:  "ERROR: Did not get any data blocks",
+			want: "Subtitles exist for this video, but YouTube failed to serve them. Please try again later.",
+		},
+		{
 			name: "tiktok auth required",
 			raw:  "ERROR: [TikTok] 7724030901440613684: This post may not be comfortable for some audiences. Log in for access.",
 			want: "TikTok shows this post only to signed-in users. Add tiktok.com cookies in the web panel and try again.",
