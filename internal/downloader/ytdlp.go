@@ -107,14 +107,10 @@ func (w *lineWriter) Write(p []byte) (int, error) {
 }
 
 func (w *lineWriter) flush() {
-	w.emit(w.buf)
-	w.buf = w.buf[:0]
-}
-
-func (w *lineWriter) emit(b []byte) {
-	if s := strings.TrimSpace(string(b)); s != "" {
+	if s := strings.TrimSpace(w.buf.String()); s != "" {
 		w.line(s)
 	}
+	w.buf = w.buf[:0]
 }
 
 func EnsureYTDLP() error {
@@ -417,8 +413,6 @@ func formatSelector(quality string, hq, shorts, audioOnly, vertical bool) string
 		return "bestvideo[vcodec^=avc1]+bestaudio[acodec^=mp4a]/bestvideo[ext=mp4]+bestaudio[ext=m4a]/bestvideo+bestaudio/best"
 	case hq:
 		return fmt.Sprintf("bestvideo[%s<=1440]+bestaudio/best[%s<=1440]", dim, dim)
-	case quality == "720p" || quality == "720":
-		return fmt.Sprintf("bestvideo[%s<=720]+bestaudio/best[%s<=720]", dim, dim)
 	default:
 		maxHeight := 1080
 		if q, err := strconv.Atoi(strings.TrimSuffix(quality, "p")); err == nil && q > 0 {

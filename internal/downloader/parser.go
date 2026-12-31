@@ -303,13 +303,6 @@ func IsShortsURL(raw string) bool {
 	src, _ := ParseMediaURL(raw)
 	return src.Platform == "youtube" && strings.Contains(src.CanonicalURL, "/shorts/")
 }
-func instagramShortcode(raw string) string {
-	src, _ := ParseMediaURL(raw)
-	if src.Platform == "instagram" {
-		return src.ID[3:]
-	}
-	return ""
-}
 func tweetID(raw string) string {
 	src, _ := ParseMediaURL(raw)
 	if src.Platform == "x" {
@@ -328,7 +321,8 @@ func captionLang(raw, lang string) string {
 
 // IsPostURL reports whether raw is an Instagram post/reel or an X status: a post that may hold photos and videos.
 func IsPostURL(raw string) bool {
-	return instagramShortcode(raw) != "" || tweetID(raw) != ""
+	src, _ := ParseMediaURL(raw)
+	return src.Platform == "instagram" || src.Platform == "x"
 }
 
 func IsDirectDownloadURL(raw string) bool {

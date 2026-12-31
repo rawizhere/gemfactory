@@ -119,9 +119,6 @@ func (s *Service) Submit(ctx context.Context, req ClipRequest, w Watcher) error 
 	}
 	req.URL = src.CanonicalURL
 	videoID := src.ID
-	if req.Quality == "" && !req.HQ && !req.Shorts {
-		req.Quality = "1080p"
-	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
