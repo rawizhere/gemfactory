@@ -28,12 +28,27 @@ func monthButton(m time.Month) telego.InlineKeyboardButton {
 	return telegoutil.InlineKeyboardButton(m.String()).WithCallbackData("month_" + strings.ToLower(m.String()))
 }
 
+func monthOfYearButton(m time.Month, year int) telego.InlineKeyboardButton {
+	button := monthButton(m)
+	button.CallbackData += fmt.Sprintf("-%d", year)
+	return button
+}
+
 func (k *Manager) GetAllMonthsKeyboard() *telego.InlineKeyboardMarkup {
+	return allMonths(time.Now().In(k.config.Location()))
+}
+
+func allMonths(now time.Time) *telego.InlineKeyboardMarkup {
 	var rows [][]telego.InlineKeyboardButton
 	for i := 0; i < len(model.Months); i += 3 {
 		var row []telego.InlineKeyboardButton
 		for j := 0; j < 3 && i+j < len(model.Months); j++ {
-			row = append(row, monthButton(time.Month(i+j+1)))
+			month := time.Month(i + j + 1)
+			button := monthButton(month)
+			if now.Month() == time.December && month == time.January {
+				button = monthOfYearButton(month, now.Year())
+			}
+			row = append(row, button)
 		}
 		rows = append(rows, row)
 	}

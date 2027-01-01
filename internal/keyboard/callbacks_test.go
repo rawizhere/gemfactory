@@ -46,7 +46,7 @@ func TestCallbacksSwapTheKeyboard(t *testing.T) {
 	require.Equal(t, 3, sent.MessageID)
 	all := data(sent.ReplyMarkup.InlineKeyboard)
 	require.Len(t, all, 13)
-	require.Equal(t, []string{"month_january", "month_december", "back_to_main"}, []string{all[0], all[11], all[12]})
+	require.Equal(t, []string{"month_december", "back_to_main"}, all[11:])
 
 	require.NoError(t, k.HandleMainCallback(t.Context(), press))
 	now := time.Now().UTC()
@@ -59,4 +59,11 @@ func TestCallbacksSwapTheKeyboard(t *testing.T) {
 
 	require.Error(t, k.HandleMainCallback(t.Context(), &telego.CallbackQuery{}))
 	require.Error(t, k.HandleAllMonthsCallback(t.Context(), &telego.CallbackQuery{}))
+}
+
+func TestAllMonthsJanuaryInDecemberIsThisYear(t *testing.T) {
+	december := data(allMonths(time.Date(2026, time.December, 31, 0, 0, 0, 0, time.UTC)).InlineKeyboard)
+	require.Equal(t, []string{"month_january-2026", "month_february"}, december[:2])
+	november := data(allMonths(time.Date(2026, time.November, 30, 0, 0, 0, 0, time.UTC)).InlineKeyboard)
+	require.Equal(t, "month_january", november[0])
 }
