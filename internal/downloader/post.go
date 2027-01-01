@@ -443,12 +443,16 @@ var httpClient = &http.Client{Timeout: 3 * time.Minute}
 
 // fetch GETs rawURL with a browser User-Agent and fails on non-200 responses; the caller closes the body.
 func fetch(ctx context.Context, rawURL string) (*http.Response, error) {
+	return fetchWith(ctx, httpClient, rawURL)
+}
+
+func fetchWith(ctx context.Context, client *http.Client, rawURL string) (*http.Response, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set("User-Agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0 Safari/537.36")
-	resp, err := httpClient.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -465,12 +469,16 @@ func downloadHTTP(ctx context.Context, rawURL, outPath string) error {
 		return err
 	}
 	defer func() { _ = resp.Body.Close() }()
+	return saveBody(resp.Body, outPath)
+}
+
+func saveBody(body io.Reader, outPath string) error {
 	tmp := outPath + ".part"
 	f, err := os.Create(tmp)
 	if err != nil {
 		return err
 	}
-	if _, err := io.Copy(f, resp.Body); err != nil {
+	if _, err := io.Copy(f, body); err != nil {
 		_ = f.Close()
 		_ = os.Remove(tmp)
 		return err

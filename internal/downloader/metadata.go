@@ -24,6 +24,7 @@ type SubtitleTrack struct {
 type SourceMeta struct {
 	raw               []byte
 	ID                string                     `json:"id"`
+	WebpageURL        string                     `json:"webpage_url"`
 	Title             string                     `json:"title"`
 	AltTitle          string                     `json:"alt_title"`
 	Description       string                     `json:"description"`

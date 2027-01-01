@@ -141,7 +141,7 @@ func (s *Service) ReencodeWithSubs(ctx context.Context, clipPath, trimmedVTT str
 
 	// Fast path: no subtitles, no gif -> try ultra-fast remux if already Apple/H.264/AAC compatible and under size limit.
 	if fastPath && isAppleCompatible(info) {
-		err := runFFmpeg(ctx, []string{"-y", "-nostdin", "-i", clipPath, "-c", "copy", "-movflags", "+faststart", tmpPath}, 0, nil)
+		err := copyFirstStreams(ctx, clipPath, tmpPath)
 		if err == nil {
 			if fi, serr := os.Stat(tmpPath); serr == nil && fi.Size() > 0 && fi.Size() <= maxSizeBytes {
 				return tmpPath, nil
@@ -158,7 +158,7 @@ func (s *Service) ReencodeWithSubs(ctx context.Context, clipPath, trimmedVTT str
 	}
 	maxVideoKbps := calculateBitrateCapKbps(durationSec, opts.AudioBitrate, opts.MaxFileMB, gif)
 
-	baseArgs := []string{"-y", "-nostdin", "-i", clipPath}
+	baseArgs := append([]string{"-y", "-nostdin", "-i", clipPath}, firstStreams...)
 	var vfilters []string
 	if trimmedVTT != "" {
 		vfilters = append(vfilters, fmt.Sprintf("subtitles=%s:force_style=%s", escapeFilterPath(trimmedVTT), subtitleStyle))
@@ -219,6 +219,13 @@ func (s *Service) ReencodeWithSubs(ctx context.Context, clipPath, trimmedVTT str
 		return "", err
 	}
 	return tmpPath, nil
+}
+
+var firstStreams = []string{"-map", "0:v:0?", "-map", "0:a:0?"}
+
+func copyFirstStreams(ctx context.Context, in, out string) error {
+	args := append([]string{"-y", "-nostdin", "-i", in}, firstStreams...)
+	return runFFmpeg(ctx, append(args, "-c", "copy", "-movflags", "+faststart", out), 0, nil)
 }
 
 // isAppleCompatible reports whether a probed file is H.264 (yuv420p) with AAC or no audio.

@@ -6,9 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"gemfactory/internal/media"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -155,11 +157,16 @@ func (s *Service) Submit(ctx context.Context, req ClipRequest, w Watcher) error 
 	return nil
 }
 
+const tiktokCacheVersion = "/tiktok-original"
+
 func settingsHash(opts EncodeOptions, cfg translate.Config, req ClipRequest) string {
 	h := sha256.New()
 	_, _ = fmt.Fprintf(h, "%q/%q/%q/%d", opts.CRF, opts.Preset, opts.AudioBitrate, opts.MaxFileMB)
 	_, _ = fmt.Fprintf(h, "/%t/%q/%q/%q/%q", cfg.YouTubeOnly, cfg.Model, cfg.Thinking, cfg.Prompt, cfg.SourcePrefRU)
 	_, _ = fmt.Fprintf(h, "/%t/%t", req.Shorts, req.NoDesc)
+	if IsTikTokURL(req.URL) && !req.AudioOnly {
+		_, _ = io.WriteString(h, tiktokCacheVersion)
+	}
 	return fmt.Sprintf("-%x", h.Sum(nil)[:8])
 }
 
@@ -318,6 +325,17 @@ func (s *Service) makeAudio(ctx context.Context, c *clipJob) error {
 }
 
 func (s *Service) makeWhole(ctx context.Context, c *clipJob) error {
+	isTikTok := IsTikTokURL(c.req.URL)
+	if isTikTok && !c.req.capsBelowFullHD() {
+		err := s.makeTikTokOriginal(ctx, c)
+		if err == nil {
+			return nil
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		s.logger.Warn("tiktok original not usable, using yt-dlp", slog.String("job", c.id), slog.Any("error", err))
+	}
 	if err := s.fetchSource(ctx, c, c.raw); err != nil {
 		return err
 	}
@@ -329,6 +347,12 @@ func (s *Service) makeWhole(ctx context.Context, c *clipJob) error {
 		}
 		s.logger.Warn("re-encode failed, sending the file as downloaded", slog.String("job", c.id), slog.Any("error", err))
 		finalPath = c.raw
+		if isTikTok {
+			finalPath = strings.TrimSuffix(c.raw, ".mp4") + "_main.mp4"
+			if err := copyFirstStreams(ctx, c.raw, finalPath); err != nil {
+				return err
+			}
+		}
 	}
 	return os.Rename(finalPath, c.path)
 }

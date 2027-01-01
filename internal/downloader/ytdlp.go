@@ -264,7 +264,12 @@ func (y *ytdlp) downloadOnce(ctx context.Context, o dlOpts) error {
 
 	expectedMs := o.sectionMs()
 	format := formatSelector(o.req.Quality, o.req.HQ, o.req.Shorts, o.req.AudioOnly, o.vertical)
+	var formatArgs []string
+	if IsTikTokURL(o.req.URL) && !o.req.AudioOnly {
+		format, formatArgs = tiktokFormat(o.req, expectedMs > 0)
+	}
 	args := append(y.baseArgs(ctx, o.cookie), "-f", format, "--newline")
+	args = append(args, formatArgs...)
 	if o.otherClients {
 		args = append(args, fallbackFetchArgs()...)
 	}
@@ -419,11 +424,36 @@ func formatSelector(quality string, hq, shorts, audioOnly, vertical bool) string
 		return fmt.Sprintf("bestvideo[%s<=1440]+bestaudio/best[%s<=1440]", dim, dim)
 	default:
 		maxHeight := 1080
-		if q, err := strconv.Atoi(strings.TrimSuffix(quality, "p")); err == nil && q > 0 {
+		if q, ok := resolutionLimit(quality); ok {
 			maxHeight = q
 		}
 		return fmt.Sprintf("bestvideo[%s<=%d]+bestaudio/best[%s<=%d]", dim, maxHeight, dim, maxHeight)
 	}
+}
+
+func resolutionLimit(quality string) (lines int, ok bool) {
+	lines, err := strconv.Atoi(strings.TrimSuffix(quality, "p"))
+	return lines, err == nil && lines > 0
+}
+
+func (r ClipRequest) capsBelowFullHD() bool {
+	q, ok := resolutionLimit(r.Quality)
+	return ok && !r.HQ && q < 1080
+}
+
+// tiktokFormat picks the highest resolution, and H.264 among equals: TikTok encodes both codecs to the same quality, and H.264 needs no re-encode.
+func tiktokFormat(req ClipRequest, cut bool) (format string, args []string) {
+	res := "res"
+	if q, ok := resolutionLimit(req.Quality); ok && !req.HQ {
+		res = fmt.Sprintf("res:%d", q)
+	}
+	args = []string{"-S", res + ",vcodec:h264"}
+	if cut {
+		// For a cut of two merged formats yt-dlp keeps only the first stream of each, which loses the sound.
+		return "b/bv*+ba/bv*", args
+	}
+	// TikTok's audio-only format is the music track, not the sound of the video, so b comes before ba.
+	return "bv*+b/bv*+ba/bv*/b", append(args, "--video-multistreams")
 }
 
 func parseYTDLPProgress(line string) (ProgressUpdate, bool) {
