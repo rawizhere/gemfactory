@@ -114,3 +114,16 @@ func TestParseDownloadProgress(t *testing.T) {
 	_, ok = parseSectionProgress(line, 0)
 	require.False(t, ok, "no expected duration, no section progress")
 }
+
+func TestTikTokFormat(t *testing.T) {
+	format, args := tiktokFormat(ClipRequest{Shorts: true}, false)
+	require.Equal(t, "bv*+b/bv*+ba/bv*/b", format)
+	require.Equal(t, []string{"-S", "res,vcodec:h264", "--video-multistreams"}, args)
+
+	format, args = tiktokFormat(ClipRequest{Quality: "720p"}, true)
+	require.Equal(t, "b/bv*+ba/bv*", format, "a cut must not merge two files with sound")
+	require.Equal(t, []string{"-S", "res:720,vcodec:h264"}, args)
+
+	_, args = tiktokFormat(ClipRequest{Quality: "720p", HQ: true}, true)
+	require.Equal(t, "res,vcodec:h264", args[1])
+}
